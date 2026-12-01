@@ -555,7 +555,7 @@ func resolveRunInput(ctx context.Context, issueURL string) (cwd, specContent, is
 				}
 				reg = opened
 			}
-			entry, err := reg.Get(owner, name)
+			entry, err := reg.Lookup(owner, name)
 			if err != nil {
 				return "", err
 			}

@@ -233,7 +233,7 @@ func (s *Server) servedRepoLookup() (func(owner, name string) (string, error), f
 				}
 				reg = opened
 			}
-			entry, err := reg.Get(owner, name)
+			entry, err := reg.Lookup(owner, name)
 			if err != nil {
 				return "", err
 			}

@@ -80,13 +80,43 @@ SELECT owner, name, url, path, created_at, updated_at
 FROM repos
 WHERE owner = ? AND name = ?`, owner, name)
 
+	repo, err := scanRepo(row)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return Repo{}, fmt.Errorf("get repo %s/%s: %w", owner, name, err)
+	}
+	return repo, err
+}
+
+// Lookup finds a repo by owner/name: an exact match first, then a
+// case-insensitive one, because GitHub owner and repo names are
+// case-insensitive but the primary key is not.
+func (r *Registry) Lookup(owner, name string) (Repo, error) {
+	repo, err := r.Get(owner, name)
+	if !errors.Is(err, ErrNotFound) {
+		return repo, err
+	}
+	row := r.db.QueryRow(`
+SELECT owner, name, url, path, created_at, updated_at
+FROM repos
+WHERE lower(owner) = lower(?) AND lower(name) = lower(?)
+ORDER BY updated_at DESC
+LIMIT 1`, owner, name)
+
+	repo, err = scanRepo(row)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return Repo{}, fmt.Errorf("lookup repo %s/%s: %w", owner, name, err)
+	}
+	return repo, err
+}
+
+func scanRepo(row *sql.Row) (Repo, error) {
 	var repo Repo
 	var createdAt, updatedAt string
 	if err := row.Scan(&repo.Owner, &repo.Name, &repo.URL, &repo.Path, &createdAt, &updatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Repo{}, ErrNotFound
 		}
-		return Repo{}, fmt.Errorf("get repo %s/%s: %w", owner, name, err)
+		return Repo{}, err
 	}
 	repo.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
 	repo.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAt)

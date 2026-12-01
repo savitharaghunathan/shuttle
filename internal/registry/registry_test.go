@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -77,5 +78,53 @@ func TestRegistryUpsertUpdatesPath(t *testing.T) {
 	}
 	if got.UpdatedAt.Before(got.CreatedAt.Add(-time.Second)) {
 		t.Fatalf("UpdatedAt not refreshed: %+v", got)
+	}
+}
+
+func TestRegistryLookupFoldsCase(t *testing.T) {
+	reg, err := Open(filepath.Join(t.TempDir(), "registry.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reg.Close()
+
+	if err := reg.Upsert(Repo{Owner: "Acme", Name: "Widget", URL: "https://github.com/Acme/Widget", Path: "/tmp/widget"}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := reg.Lookup("Acme", "Widget")
+	if err != nil || got.Path != "/tmp/widget" {
+		t.Fatalf("exact Lookup = %+v, %v", got, err)
+	}
+	got, err = reg.Lookup("acme", "widget")
+	if err != nil || got.Path != "/tmp/widget" {
+		t.Fatalf("folded Lookup = %+v, %v", got, err)
+	}
+	if _, err := reg.Lookup("acme", "other"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing Lookup err = %v, want ErrNotFound", err)
+	}
+	if _, err := reg.Get("acme", "widget"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get must stay exact-only, err = %v", err)
+	}
+}
+
+func TestRegistryLookupPrefersExact(t *testing.T) {
+	reg, err := Open(filepath.Join(t.TempDir(), "registry.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reg.Close()
+
+	for _, r := range []Repo{
+		{Owner: "Acme", Name: "Widget", URL: "u1", Path: "/tmp/upper"},
+		{Owner: "acme", Name: "widget", URL: "u2", Path: "/tmp/lower"},
+	} {
+		if err := reg.Upsert(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := reg.Lookup("acme", "widget")
+	if err != nil || got.Path != "/tmp/lower" {
+		t.Fatalf("Lookup = %+v, %v; want exact /tmp/lower", got, err)
 	}
 }
