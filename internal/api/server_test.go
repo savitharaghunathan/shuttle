@@ -771,11 +771,11 @@ func TestCreateRunIssueURLFetchesSpecContent(t *testing.T) {
 	)
 	servedDir = env.dir
 
-	resp := env.post("/v1/runs", `{"template_id":"sdlc","issue_url":"https://github.com/acme/widget/issues/42","cwd":"/tmp/ignored"}`)
+	resp := env.post("/v1/runs", `{"template_id":"sdlc","issue_url":"https://github.com/acme/widget/issues/42"}`)
 	assertStatus(t, resp, http.StatusCreated, "")
 	_, _, cwd, runDir := decodeRun(t, resp)
 	if cwd != env.dir {
-		t.Fatalf("cwd = %q, want served dir %q (request cwd ignored on issue path)", cwd, env.dir)
+		t.Fatalf("cwd = %q, want served dir %q", cwd, env.dir)
 	}
 	spec, err := os.ReadFile(filepath.Join(runDir, "inputs", "spec.md"))
 	if err != nil {
@@ -847,6 +847,32 @@ func TestCreateRunUnknownTemplateIs400(t *testing.T) {
 func TestCreateRunDemoStillWorksWithoutSpec(t *testing.T) {
 	env := newParityTestEnv(t, nil, nil)
 	assertStatus(t, env.post("/v1/runs", `{"template_id":"demo"}`), http.StatusCreated, "")
+}
+
+func TestCreateRunRejectsNonEmptyCWD(t *testing.T) {
+	env := newParityTestEnv(t, nil, nil)
+	resp := env.post("/v1/runs", `{"template_id":"demo","cwd":"/tmp/other"}`)
+	if resp.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body=%s want 400", resp.Code, resp.Body.String())
+	}
+	if !strings.Contains(resp.Body.String(), "cwd is not supported") {
+		t.Fatalf("body=%s", resp.Body.String())
+	}
+}
+
+func TestCreateRunOmitsCWDUsesServed(t *testing.T) {
+	env := newParityTestEnv(t, nil, nil)
+	resp := env.post("/v1/runs", `{"template_id":"demo"}`)
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var got struct {
+		CWD string `json:"cwd"`
+	}
+	_ = json.Unmarshal(resp.Body.Bytes(), &got)
+	if got.CWD != env.dir {
+		t.Fatalf("cwd=%q want served %q", got.CWD, env.dir)
+	}
 }
 
 func TestRunJSONIncludesOutputsMode(t *testing.T) {

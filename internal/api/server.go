@@ -129,6 +129,10 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("template_id is required"))
 		return
 	}
+	if strings.TrimSpace(req.CWD) != "" {
+		writeError(w, http.StatusBadRequest, errors.New("cwd is not supported; runs use the served repository"))
+		return
+	}
 	if req.SpecPath != "" && !filepath.IsAbs(req.SpecPath) {
 		writeError(w, http.StatusBadRequest, errors.New("spec_path must be an absolute path"))
 		return
@@ -148,10 +152,7 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	opts := runinput.Options{FallbackCWD: req.CWD, FetchSpec: s.fetchSpec}
-	if opts.FallbackCWD == "" {
-		opts.FallbackCWD = s.cwd
-	}
+	opts := runinput.Options{FallbackCWD: s.cwd, FetchSpec: s.fetchSpec}
 	lookup, closeLookup := s.servedRepoLookup()
 	defer closeLookup()
 	opts.LookupRepo = lookup
