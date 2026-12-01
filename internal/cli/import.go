@@ -57,7 +57,7 @@ func newImportRepoCommand(out io.Writer) *cobra.Command {
 			}
 			defer reg.Close()
 
-			opts := repo.ImportOpts{}
+			opts := repo.ImportOpts{Progress: out}
 			if localPath != "" {
 				abs, err := filepath.Abs(localPath)
 				if err != nil {
