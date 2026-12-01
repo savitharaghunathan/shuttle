@@ -996,6 +996,107 @@ func TestGetStageLogReturnsTextWithTruncatedHeader(t *testing.T) {
 	}
 }
 
+func TestGetArtifactsListAndFile(t *testing.T) {
+	env := newRecoveryTestEnv(t, map[string]worker.Result{
+		"build": {Status: worker.StatusSucceeded, Summary: "built"},
+	})
+	id, _ := env.createRun(`{"template_id":"demo"}`)
+	run, err := env.store.GetRun(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summaryPath := filepath.Join(run.RunDir, "artifacts", "plan", "summary")
+	if err := os.MkdirAll(filepath.Dir(summaryPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(summaryPath, []byte("the plan\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	listResp := env.get("/v1/runs/" + id + "/artifacts")
+	if listResp.Code != http.StatusOK {
+		t.Fatalf("list status=%d body=%s", listResp.Code, listResp.Body.String())
+	}
+	var listed struct {
+		Artifacts []struct {
+			Name string `json:"name"`
+			Size int64  `json:"size"`
+		} `json:"artifacts"`
+	}
+	if err := json.Unmarshal(listResp.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, a := range listed.Artifacts {
+		if a.Name == "plan/summary" {
+			found = true
+			if a.Size != int64(len("the plan\n")) {
+				t.Fatalf("plan/summary size=%d want %d", a.Size, len("the plan\n"))
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("list missing plan/summary: %+v", listed.Artifacts)
+	}
+
+	fileResp := env.get("/v1/runs/" + id + "/artifacts/plan/summary")
+	if fileResp.Code != http.StatusOK {
+		t.Fatalf("get status=%d body=%s", fileResp.Code, fileResp.Body.String())
+	}
+	if got := fileResp.Header().Get("Content-Type"); got != "application/octet-stream" {
+		t.Fatalf("Content-Type=%q want application/octet-stream", got)
+	}
+	if fileResp.Body.String() != "the plan\n" {
+		t.Fatalf("body=%q want %q", fileResp.Body.String(), "the plan\n")
+	}
+}
+
+func TestGetArtifactRejectsEscape(t *testing.T) {
+	env := newRecoveryTestEnv(t, map[string]worker.Result{
+		"build": {Status: worker.StatusSucceeded, Summary: "built"},
+	})
+	id, _ := env.createRun(`{"template_id":"demo"}`)
+
+	for _, path := range []string{
+		"/v1/runs/" + id + "/artifacts/..%2F..%2Fetc/passwd",
+		"/v1/runs/" + id + "/artifacts/foo/../../etc/passwd",
+	} {
+		resp := env.get(path)
+		if resp.Code != http.StatusBadRequest {
+			t.Fatalf("GET %s status=%d want 400; body=%s", path, resp.Code, resp.Body.String())
+		}
+	}
+}
+
+func TestGetArtifactTruncatesLargeFile(t *testing.T) {
+	env := newRecoveryTestEnv(t, map[string]worker.Result{
+		"build": {Status: worker.StatusSucceeded, Summary: "built"},
+	})
+	id, _ := env.createRun(`{"template_id":"demo"}`)
+	run, err := env.store.GetRun(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(run.RunDir, "artifacts", "plan", "summary")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", api.MaxLogBytes+10)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := env.get("/v1/runs/" + id + "/artifacts/plan/summary")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if got := resp.Header().Get("X-Shuttle-Truncated"); got != "true" {
+		t.Fatalf("X-Shuttle-Truncated=%q want true", got)
+	}
+	if resp.Body.Len() != api.MaxLogBytes {
+		t.Fatalf("body len=%d want %d", resp.Body.Len(), api.MaxLogBytes)
+	}
+}
+
 func TestSPADoesNotShadowAPI(t *testing.T) {
 	env := newRecoveryTestEnv(t, nil)
 
