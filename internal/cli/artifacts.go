@@ -5,19 +5,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"text/tabwriter"
 
+	"github.com/savitharaghunathan/shuttle/internal/artifact"
 	"github.com/spf13/cobra"
 )
-
-// artifact is a stage deliverable persisted under <run-dir>/artifacts.
-type artifact struct {
-	Name string // "spec" or "<stage-id>/<file>"
-	Path string
-	Size int64
-}
 
 func newArtifactsCommand(out io.Writer) *cobra.Command {
 	return &cobra.Command{
@@ -41,7 +34,7 @@ func newArtifactsCommand(out io.Writer) *cobra.Command {
 				return err
 			}
 
-			entries, err := listArtifacts(run.RunDir)
+			entries, err := artifact.List(run.RunDir)
 			if err != nil {
 				return err
 			}
@@ -56,57 +49,12 @@ func newArtifactsCommand(out io.Writer) *cobra.Command {
 	}
 }
 
-// listArtifacts returns the artifact files under runDir, one entry per file.
-// Stage deliverables live in per-stage directories; the frozen spec is a file
-// at the top level.
-func listArtifacts(runDir string) ([]artifact, error) {
-	root := filepath.Join(runDir, "artifacts")
-	top, err := os.ReadDir(root)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("read artifacts dir %s: %w", root, err)
-	}
-
-	var entries []artifact
-	for _, item := range top {
-		path := filepath.Join(root, item.Name())
-		if !item.IsDir() {
-			if info, err := item.Info(); err == nil {
-				entries = append(entries, artifact{Name: item.Name(), Path: path, Size: info.Size()})
-			}
-			continue
-		}
-		files, err := os.ReadDir(path)
-		if err != nil {
-			return nil, fmt.Errorf("read artifacts dir %s: %w", path, err)
-		}
-		for _, file := range files {
-			if file.IsDir() {
-				continue
-			}
-			info, err := file.Info()
-			if err != nil {
-				continue
-			}
-			entries = append(entries, artifact{
-				Name: item.Name() + "/" + file.Name(),
-				Path: filepath.Join(path, file.Name()),
-				Size: info.Size(),
-			})
-		}
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
-	return entries, nil
-}
-
 func hasArtifacts(runDir string) bool {
-	entries, err := listArtifacts(runDir)
+	entries, err := artifact.List(runDir)
 	return err == nil && len(entries) > 0
 }
 
-func writeArtifactTable(out io.Writer, entries []artifact) error {
+func writeArtifactTable(out io.Writer, entries []artifact.Entry) error {
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "ARTIFACT\tBYTES\tPATH")
 	for _, entry := range entries {
@@ -117,14 +65,8 @@ func writeArtifactTable(out io.Writer, entries []artifact) error {
 
 // printArtifact writes the contents of the artifact matching name. A stage id
 // matches every file that stage produced.
-func printArtifact(out io.Writer, entries []artifact, name string) error {
-	name = strings.Trim(strings.TrimSpace(name), "/")
-	var matches []artifact
-	for _, entry := range entries {
-		if entry.Name == name || strings.HasPrefix(entry.Name, name+"/") {
-			matches = append(matches, entry)
-		}
-	}
+func printArtifact(out io.Writer, entries []artifact.Entry, name string) error {
+	matches := artifact.Find(entries, name)
 	if len(matches) == 0 {
 		available := make([]string, 0, len(entries))
 		for _, entry := range entries {

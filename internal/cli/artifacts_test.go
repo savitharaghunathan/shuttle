@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/savitharaghunathan/shuttle/internal/artifact"
 )
 
 func writeArtifactFile(t *testing.T, path, contents string) {
@@ -27,41 +29,14 @@ func runDirWithArtifacts(t *testing.T) string {
 	return runDir
 }
 
-func TestListArtifactsFlattensStageDirs(t *testing.T) {
-	entries, err := listArtifacts(runDirWithArtifacts(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for _, entry := range entries {
-		names = append(names, entry.Name)
-	}
-	want := []string{"design/summary", "plan/summary", "spec"}
-	if strings.Join(names, ",") != strings.Join(want, ",") {
-		t.Fatalf("artifact names = %v, want %v", names, want)
-	}
-	for _, entry := range entries {
-		if entry.Size == 0 {
-			t.Fatalf("artifact %s has zero size", entry.Name)
-		}
-	}
-}
-
 func TestListArtifactsMissingDirIsEmpty(t *testing.T) {
-	entries, err := listArtifacts(t.TempDir())
-	if err != nil {
-		t.Fatalf("listArtifacts on run without artifacts returned error: %v", err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("entries = %v, want none", entries)
-	}
 	if hasArtifacts(t.TempDir()) {
 		t.Fatal("hasArtifacts = true for run without artifacts")
 	}
 }
 
 func TestPrintArtifactByStageID(t *testing.T) {
-	entries, err := listArtifacts(runDirWithArtifacts(t))
+	entries, err := artifact.List(runDirWithArtifacts(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +59,7 @@ func TestPrintArtifactByStageID(t *testing.T) {
 }
 
 func TestPrintArtifactUnknownNameListsAvailable(t *testing.T) {
-	entries, err := listArtifacts(runDirWithArtifacts(t))
+	entries, err := artifact.List(runDirWithArtifacts(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +76,7 @@ func TestPrintArtifactUnknownNameListsAvailable(t *testing.T) {
 
 func TestWriteArtifactTableIncludesPaths(t *testing.T) {
 	runDir := runDirWithArtifacts(t)
-	entries, err := listArtifacts(runDir)
+	entries, err := artifact.List(runDir)
 	if err != nil {
 		t.Fatal(err)
 	}
