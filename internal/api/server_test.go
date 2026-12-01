@@ -762,7 +762,7 @@ func TestCreateRunRejectsRelativeSpecPath(t *testing.T) {
 func TestCreateRunHeadlessSwapsSDLC(t *testing.T) {
 	env := newParityTestEnv(t, nil, nil)
 	spec := writeSpecFile(t, env.dir)
-	resp := env.post("/v1/runs", `{"template_id":"sdlc","headless":true,"spec_path":"`+spec+`"}`)
+	resp := env.post("/v1/runs?wait=1", `{"template_id":"sdlc","headless":true,"spec_path":"`+spec+`"}`)
 	assertStatus(t, resp, http.StatusCreated, "")
 	if _, templateID, _, _ := decodeRun(t, resp); templateID != "sdlc-headless" {
 		t.Fatalf("template_id = %q, want sdlc-headless", templateID)
@@ -772,7 +772,7 @@ func TestCreateRunHeadlessSwapsSDLC(t *testing.T) {
 func TestCreateRunHeadlessAlreadyHeadlessIsNoop(t *testing.T) {
 	env := newParityTestEnv(t, nil, nil)
 	spec := writeSpecFile(t, env.dir)
-	resp := env.post("/v1/runs", `{"template_id":"sdlc-headless","headless":true,"spec_path":"`+spec+`"}`)
+	resp := env.post("/v1/runs?wait=1", `{"template_id":"sdlc-headless","headless":true,"spec_path":"`+spec+`"}`)
 	assertStatus(t, resp, http.StatusCreated, "")
 	if _, templateID, _, _ := decodeRun(t, resp); templateID != "sdlc-headless" {
 		t.Fatalf("template_id = %q, want sdlc-headless", templateID)
@@ -792,7 +792,7 @@ func TestCreateRunIssueURLFetchesSpecContent(t *testing.T) {
 	)
 	servedDir = env.dir
 
-	resp := env.post("/v1/runs", `{"template_id":"sdlc","issue_url":"https://github.com/acme/widget/issues/42"}`)
+	resp := env.post("/v1/runs?wait=1", `{"template_id":"sdlc","issue_url":"https://github.com/acme/widget/issues/42"}`)
 	assertStatus(t, resp, http.StatusCreated, "")
 	_, _, cwd, runDir := decodeRun(t, resp)
 	if cwd != env.dir {
@@ -837,7 +837,7 @@ func TestCreateRunIssueUsesHomeRegistry(t *testing.T) {
 	}
 	_ = reg.Close()
 
-	resp := env.post("/v1/runs", `{"template_id":"sdlc","issue_url":"https://github.com/acme/widget/issues/7"}`)
+	resp := env.post("/v1/runs?wait=1", `{"template_id":"sdlc","issue_url":"https://github.com/acme/widget/issues/7"}`)
 	assertStatus(t, resp, http.StatusCreated, `"issue_ref":"acme/widget#7"`)
 
 	resp = env.post("/v1/runs", `{"template_id":"sdlc","issue_url":"https://github.com/acme/other/issues/7"}`)
@@ -867,7 +867,7 @@ func TestCreateRunUnknownTemplateIs400(t *testing.T) {
 
 func TestCreateRunDemoStillWorksWithoutSpec(t *testing.T) {
 	env := newParityTestEnv(t, nil, nil)
-	assertStatus(t, env.post("/v1/runs", `{"template_id":"demo"}`), http.StatusCreated, "")
+	assertStatus(t, env.post("/v1/runs?wait=1", `{"template_id":"demo"}`), http.StatusCreated, "")
 }
 
 func TestCreateRunRejectsNonEmptyCWD(t *testing.T) {
@@ -876,8 +876,9 @@ func TestCreateRunRejectsNonEmptyCWD(t *testing.T) {
 	if resp.Code != http.StatusBadRequest {
 		t.Fatalf("status=%d body=%s want 400", resp.Code, resp.Body.String())
 	}
-	if !strings.Contains(resp.Body.String(), "cwd is not supported") {
-		t.Fatalf("body=%s", resp.Body.String())
+	want := "cwd is not supported; runs use the served repository"
+	if !strings.Contains(resp.Body.String(), want) {
+		t.Fatalf("body=%s want %q", resp.Body.String(), want)
 	}
 }
 
@@ -1048,6 +1049,39 @@ func TestGetArtifactsListAndFile(t *testing.T) {
 	}
 	if fileResp.Body.String() != "the plan\n" {
 		t.Fatalf("body=%q want %q", fileResp.Body.String(), "the plan\n")
+	}
+}
+
+func TestGetArtifactAmbiguousNameIs400(t *testing.T) {
+	env := newRecoveryTestEnv(t, map[string]worker.Result{
+		"build": {Status: worker.StatusSucceeded, Summary: "built"},
+	})
+	id, _ := env.createRun(`{"template_id":"demo"}`)
+	run, err := env.store.GetRun(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"plan/summary", "plan/notes"} {
+		path := filepath.Join(run.RunDir, "artifacts", filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(rel+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	resp := env.get("/v1/runs/" + id + "/artifacts/plan")
+	if resp.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body=%s want 400", resp.Code, resp.Body.String())
+	}
+	if !strings.Contains(resp.Body.String(), "ambiguous artifact name") {
+		t.Fatalf("body=%s want ambiguous artifact name", resp.Body.String())
+	}
+
+	exact := env.get("/v1/runs/" + id + "/artifacts/plan/summary")
+	if exact.Code != http.StatusOK {
+		t.Fatalf("exact get status=%d body=%s want 200", exact.Code, exact.Body.String())
 	}
 }
 
@@ -1358,6 +1392,91 @@ func TestDriveSingleFlightConflict(t *testing.T) {
 	}
 	if !strings.Contains(conflict.Body.String(), "already driving") {
 		t.Fatalf("body=%s want already driving", conflict.Body.String())
+	}
+
+	close(release)
+	pollRunStatus(t, env, created.ID, string(store.RunStatusSucceeded), 3*time.Second)
+}
+
+func TestRetryAsyncReturns201BeforeCompletion(t *testing.T) {
+	dir := t.TempDir()
+	s, err := store.Open(filepath.Join(dir, "shuttle.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	reg := worker.NewRegistry(nil)
+	reg.Register("fake", workertest.NewFakeWorker(map[string]worker.Result{
+		"build": {Status: worker.StatusFailed, Summary: "failed"},
+	}))
+	cfg := &config.Config{
+		WorkRoot:       filepath.Join(dir, ".shuttle"),
+		Concurrency:    1,
+		DefaultWorker:  "fake",
+		DefaultTimeout: 5 * time.Minute,
+	}
+	eng := pipeline.NewEngine(s, reg, cfg)
+	eng.RetryBackoff = 0
+	eng.TemplateLoader = func(id string) (*pipeline.Pipeline, error) {
+		return &pipeline.Pipeline{ID: id, Stages: []pipeline.Stage{{ID: "build"}}}, nil
+	}
+	handler := api.NewHandler(eng, api.Options{CWD: dir, PipelineIDs: []string{"demo"}})
+	env := &recoveryTestEnv{t: t, dir: dir, handler: handler, store: s, reg: reg}
+
+	parentID, status := env.createRun(`{"template_id":"demo","spec_path":"` + writeSpecFile(t, dir) + `"}`)
+	if status != string(store.RunStatusFailed) {
+		t.Fatalf("precondition status=%q want failed", status)
+	}
+
+	release := make(chan struct{})
+	bw := &blockingWorker{
+		release: release,
+		started: make(chan struct{}),
+		result:  worker.Result{Status: worker.StatusSucceeded, Summary: "retried"},
+	}
+	reg.Register("fake", bw)
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- env.post("/v1/runs/"+parentID+"/retry", `{}`)
+	}()
+
+	select {
+	case <-bw.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("retry worker did not start")
+	}
+
+	var resp *httptest.ResponseRecorder
+	select {
+	case resp = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("async retry did not return while worker blocked")
+	}
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s want 201", resp.Code, resp.Body.String())
+	}
+	var created struct {
+		ID          string   `json:"id"`
+		ParentRunID string   `json:"parent_run_id"`
+		Status      string   `json:"status"`
+		Warnings    []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.ID == "" || created.ID == parentID {
+		t.Fatalf("id=%q want new run id", created.ID)
+	}
+	if created.ParentRunID != parentID {
+		t.Fatalf("parent_run_id=%q want %q", created.ParentRunID, parentID)
+	}
+	if created.Status != string(store.RunStatusRunning) {
+		t.Fatalf("status=%q want running", created.Status)
+	}
+	if created.Warnings == nil {
+		t.Fatal("warnings missing (want [])")
 	}
 
 	close(release)
