@@ -33,10 +33,13 @@ Deterministic feature branches per run (`shuttle/issue-N` for issues, `shuttle/r
 CLI `run` and `POST /v1/runs` share one create-run policy: headless template swap, spec-or-issue, issue body fetch into the run spec, served-repo check, and `outputs_mode` on run JSON. A dashboard can sit on the API without a second set of rules.
 
 ### Remote workers (Agent Substrate)
-Opt-in `--remote` runs agent stages on sticky Claude actors via ate gRPC Control API + HTTP task API. Local `test` / `open_pr` / gates stay local; no local CLI fallback. Requires a pre-provisioned ate cluster (`ate:` in config); kind+podman helpers under `deploy/ate/kind/` for local verify. See `docs/superpowers/specs/2026-11-17-ate-remote-workers-design.md`.
+Opt-in `--remote` runs agent stages on sticky Claude actors via ate gRPC Control API + HTTP task API. Local `test` / `open_pr` / gates stay local; no local CLI fallback. Requires a pre-provisioned ate cluster (`ate:` in config); kind+podman helpers under `deploy/ate/kind/` for local verify. Pinned to Substrate v1.0.1 with prebuilt GHCR images, and transient resume failures (HTTP 503 "still resuming", gRPC `RESOURCE_EXHAUSTED` / `ABORTED`) are retried within the stage deadline. See `docs/superpowers/specs/2026-11-17-ate-remote-workers-design.md` and `docs/superpowers/specs/2026-11-21-ate-v101-prebuilt-and-retries-design.md`.
 
 ### Local web dashboard
-Embedded Vite/React UI on `shuttle serve` at `http://127.0.0.1:8080/`: list/detail/logs, create (issue-URL primary; absolute `spec_path` is server-local), resume/retry/approve. Localhost-only and unauthenticated; Node 22+ required to build. Create/resume/approve POSTs can take minutes until **API / CLI ergonomics** ships async mutations.
+Embedded Vite/React UI on `shuttle serve` at `http://127.0.0.1:8080/`: list/detail/logs, create (issue-URL primary; absolute `spec_path` is server-local), resume/retry/approve. Localhost-only and unauthenticated; Node 22+ required to build. Mutations are async by default (see **API / CLI ergonomics**).
+
+### API / CLI ergonomics
+Localhost API trust and usability: create always binds the served repo (any non-empty request `cwd` → 400). Create / resume / approve / retry are non-blocking with a single-flight server-owned drive; poll `GET /v1/runs/{id}`, or pass `?wait=1` to block. `GET /v1/runs/{id}/artifacts` (list and get-by-name) is sandboxed like stage logs and shares a list helper with the CLI. OpenAPI for `/v1` is checked in and served at `GET /openapi.yaml`. Spec: `docs/superpowers/specs/2026-11-30-api-cli-ergonomics-design.md`. Not included: multi-repo serve, job resources, SSE, spec upload, dashboard artifact UI.
 
 ---
 
