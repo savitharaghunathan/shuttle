@@ -47,25 +47,24 @@ Localhost API trust and usability: create always binds the served repo (any non-
 
 Items are in priority order. Do not start a later item until the one above it has moved to Shipped (or been explicitly re-ranked).
 
-### API / CLI ergonomics
-**Goal:** Close localhost API trust and usability gaps: reject foreign `cwd` on create, make create/resume/approve non-blocking by default (`?wait=1` escape hatch), expose artifacts over HTTP, and publish OpenAPI for `/v1`.
+### Zero-touch repo discovery
+**Goal:** `run --issue` can resolve and register a repo the first time, without a separate import step. Explicit import stays the default; auto-import is opt-in.
 
-Active build. Spec: `docs/superpowers/specs/2026-11-30-api-cli-ergonomics-design.md`.
+Active build. Spec: `docs/superpowers/specs/2026-12-01-zero-touch-repo-discovery-design.md`.
 
 Capabilities to ship:
 
-- Create always binds the served repo cwd; any non-empty request `cwd` → 400.
-- Async create / resume / approve / retry with single-flight server-owned drive; poll `GET /v1/runs/{id}`; `wait=1` keeps blocking (resume/approve async success → 202).
-- `GET /v1/runs/{id}/artifacts` and get-by-name, sandboxed like stage logs; shared list helper with CLI.
-- Checked-in OpenAPI served at `GET /openapi.yaml` (registered before the SPA).
-- Dashboard uses normal mutation timeouts; smoke-test and API completion tests work with async default (`wait=1` / poll).
+- CLI `run --issue` clones, scaffolds `shuttle.yaml`, and registers an unregistered repo when auto-import is enabled; `--import` / `--no-import` override per run.
+- Global `$SHUTTLE_HOME/config.yaml` with `auto_import` and an `auto_import_owners` allowlist, because a cloned repo's `shuttle.yaml` can define commands Shuttle runs.
+- Clone auth from `GH_TOKEN` / `GITHUB_TOKEN`, then `gh auth token`, then anonymous; atomic temp-dir clone so failures leave nothing behind.
+- `serve` registers the served directory when its `origin` matches the issue's repo (no clone); API requests can disable auto-import but never enable it.
 
-Out of this item: multi-repo serve, job resources, SSE, spec upload, dashboard artifact UI.
+Out of this item: multi-repo serve (API clone-on-create), scanning for existing local checkouts, non-GitHub hosts, SSH clone URLs.
 
 ### Full SDLC pipeline (parked)
 **Goal:** Ship the embedded `sdlc` template as a first-class product path: plan → design → implement → test → review → approve → ship.
 
-Implementation is on `main`. **Parked** — dogfood checklist deferred; not the active build while API / CLI ergonomics is in progress. Re-rank explicitly before treating this as Next again.
+Implementation is on `main`. **Parked** — dogfood checklist deferred; not the active build while zero-touch repo discovery is in progress. Re-rank explicitly before treating this as Next again.
 
 Capabilities ready:
 
@@ -78,17 +77,12 @@ Capabilities ready:
 
 Dogfood checklist before moving to Shipped: run gated SDLC in a real repo with scaffolded `ship.command`, inspect plan/design/implement artifacts, approve `approve_ship`, confirm PR open is idempotent, and optionally run `sdlc-headless` on a throwaway spec.
 
-### Zero-touch repo discovery
-**Goal:** `run --issue` can resolve and register a repo the first time, without a separate import step.
-
-Explicit import stays the default; auto-import is opt-in behavior for faster iteration.
-
 ---
 
 ## Future
 
 ### Multi-repo serve
-Per-repo engine binding and long-lived registry on `shuttle serve` (beyond single served cwd). Deferred from API / CLI ergonomics.
+Per-repo engine binding and long-lived registry on `shuttle serve` (beyond single served cwd). Deferred from API / CLI ergonomics. Also the prerequisite for API clone-on-create in zero-touch repo discovery.
 
 ### Team / shared factory
 Multi-user registry, auth, and shared run history — beyond single-user local trust boundary.
