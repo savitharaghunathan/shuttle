@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { apiGet, apiJSON, longTimeoutMs } from "../api/client";
+import { apiGet, apiJSON } from "../api/client";
 
 type PipelineList = {
   pipelines: { id: string }[];
@@ -68,7 +68,6 @@ export default function NewRun() {
     try {
       const created = await apiJSON<CreatedRun>(`/v1/runs`, {
         method: "POST",
-        timeoutMs: longTimeoutMs,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           template_id: templateId,

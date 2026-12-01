@@ -34,6 +34,22 @@ json_status() {
   python3 -c "import json,sys; print(json.load(sys.stdin).get('status',''))"
 }
 
+# Poll until the run reaches a gate or terminal status (async API default).
+wait_run_settle() {
+  local id="$1" tries=0
+  while (( tries < 180 )); do
+    body=$(curl -s "$BASE/v1/runs/$id")
+    st=$(printf '%s' "$body" | json_field status)
+    case "$st" in
+      blocked|succeeded|failed|cancelled) echo "$body"; return 0 ;;
+    esac
+    sleep 1
+    tries=$((tries+1))
+  done
+  echo "ERROR: run $id did not settle" >&2
+  return 1
+}
+
 need() { command -v "$1" >/dev/null 2>&1 || { echo "missing $1"; exit 1; }; }
 need curl
 need python3
@@ -77,11 +93,10 @@ fi
 echo "$CREATE" | python3 -m json.tool
 
 RUN_ID=$(printf '%s' "$CREATE" | json_field id)
-STATUS=$(printf '%s' "$CREATE" | json_field status)
 RUN_DIR=$(printf '%s' "$CREATE" | json_field run_dir)
 PREFIX="${RUN_ID:0:8}"
 
-echo "prefix=$PREFIX status=$STATUS issue_ref=$(printf '%s' "$CREATE" | python3 -c "import json,sys; print(json.load(sys.stdin).get('issue_ref',''))" 2>/dev/null || true)"
+echo "prefix=$PREFIX issue_ref=$(printf '%s' "$CREATE" | python3 -c "import json,sys; print(json.load(sys.stdin).get('issue_ref',''))" 2>/dev/null || true)"
 echo "run_dir=$RUN_DIR"
 if [[ "$RUN_DIR" != "$TEST_APP/.shuttle/runs/"* ]]; then
   echo "ERROR: run_dir is under the wrong work root." >&2
@@ -90,6 +105,12 @@ if [[ "$RUN_DIR" != "$TEST_APP/.shuttle/runs/"* ]]; then
   echo "  → kill \$(lsof -ti :8080) && examples/scripts/serve-test-app.sh" >&2
   exit 1
 fi
+
+echo "waiting for create to settle…"
+CREATE=$(wait_run_settle "$PREFIX")
+STATUS=$(printf '%s' "$CREATE" | json_field status)
+echo "$CREATE" | python3 -m json.tool
+echo "prefix=$PREFIX status=$STATUS"
 
 if [[ "$STATUS" == "blocked" ]]; then
   echo
@@ -108,7 +129,9 @@ fi
 
 echo
 echo "== 3. resume =="
-RESUME=$(curl -s -X POST "$BASE/v1/runs/$PREFIX/resume")
+curl -s -X POST "$BASE/v1/runs/$PREFIX/resume" | python3 -m json.tool || true
+echo "waiting for resume to settle…"
+RESUME=$(wait_run_settle "$PREFIX")
 echo "$RESUME" | python3 -m json.tool
 RESUME_STATUS=$(printf '%s' "$RESUME" | json_status)
 
@@ -118,9 +141,14 @@ FORCE=false
 if [[ "$STATUS" == "succeeded" || "$RESUME_STATUS" == "succeeded" ]]; then
   FORCE=true
 fi
-RETRY=$(curl -s -X POST "$BASE/v1/runs/$PREFIX/retry" \
+RETRY_POST=$(curl -s -X POST "$BASE/v1/runs/$PREFIX/retry" \
   -H 'Content-Type: application/json' \
   -d "{\"agent\":\"$AGENT\",\"force\":$FORCE}")
+echo "$RETRY_POST" | python3 -m json.tool
+RETRY_ID=$(printf '%s' "$RETRY_POST" | json_field id)
+RETRY_PREFIX="${RETRY_ID:0:8}"
+echo "waiting for retry ($RETRY_PREFIX) to settle…"
+RETRY=$(wait_run_settle "$RETRY_PREFIX")
 echo "$RETRY" | python3 -m json.tool
 
 echo
