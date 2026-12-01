@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	shuttleapi "github.com/savitharaghunathan/shuttle/api"
 	"github.com/savitharaghunathan/shuttle/internal/home"
 	"github.com/savitharaghunathan/shuttle/internal/pipeline"
 	"github.com/savitharaghunathan/shuttle/internal/registry"
@@ -69,6 +70,11 @@ func NewHandler(engine *pipeline.Engine, opts Options) http.Handler {
 	r.Get("/v1/runs/{id}/artifacts", s.listArtifacts)
 	r.Get("/v1/runs/{id}/artifacts/*", s.getArtifact)
 	r.Get("/v1/pipelines", s.listPipelines)
+	r.Get("/openapi.yaml", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/yaml")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(shuttleapi.OpenAPI)
+	})
 	r.Mount("/", ui.Handler())
 	return r
 }

@@ -1097,6 +1097,22 @@ func TestGetArtifactTruncatesLargeFile(t *testing.T) {
 	}
 }
 
+func TestOpenAPIServed(t *testing.T) {
+	env := newRecoveryTestEnv(t, nil)
+	req := httptest.NewRequest(http.MethodGet, "/openapi.yaml", nil)
+	rec := httptest.NewRecorder()
+	env.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/yaml") {
+		t.Fatalf("Content-Type=%q", ct)
+	}
+	if !strings.Contains(rec.Body.String(), "openapi:") {
+		t.Fatalf("body missing openapi doc")
+	}
+}
+
 func TestSPADoesNotShadowAPI(t *testing.T) {
 	env := newRecoveryTestEnv(t, nil)
 
