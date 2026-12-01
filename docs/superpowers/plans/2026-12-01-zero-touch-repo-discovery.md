@@ -22,6 +22,7 @@
 - `ImportError` maps to HTTP 500 in the API for now (only local registration can fail there). If multi-repo serve later clones from the API, map it to 502.
 - Do **not** add `Co-authored-by: Cursor` / `Assisted-by: Cursor` trailers to any commit. The sandboxed `git commit` may inject one; after each commit run the check in "Commit hygiene" below and strip it if present.
 - Tests that touch go-git, `$TMPDIR` git inits, or the Go module cache may fail inside the sandbox with `operation not permitted`. Run Go suites unsandboxed when that happens.
+- `internal/cli/integration_test.go` is behind `//go:build integration` (run with `go test -tags=integration ./internal/cli/...`); its helpers (`writeFakeGH`, `registerImportedRepo`, `writeFile`, ...) do not exist in the default build. New default-build tests must define their own helpers with different names.
 - Work on branch `feat/zero-touch-repo-discovery`, one commit per task, in task order.
 
 ### Commit hygiene (after every commit)
@@ -1191,9 +1192,7 @@ func newAutoImportEnv(t *testing.T) *autoImportEnv {
 	t.Setenv("GITHUB_TOKEN", "")
 
 	fakeBin := filepath.Join(t.TempDir(), "bin")
-	ghLog := filepath.Join(t.TempDir(), "gh.log")
-	writeFakeGH(t, fakeBin, ghLog)
-	t.Setenv("GH_LOG", ghLog)
+	writeStubGH(t, fakeBin)
 	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	autoImportCloneFn = func(ctx context.Context, url, dest string) error {
@@ -1209,6 +1208,25 @@ func newAutoImportEnv(t *testing.T) *autoImportEnv {
 		autoImportTokenSources = repo.DefaultTokenSources
 	})
 	return env
+}
+
+// writeStubGH installs a fake `gh` that answers only `gh issue view`. The
+// helpers in integration_test.go are behind //go:build integration, so this
+// file defines its own.
+func writeStubGH(t *testing.T, binDir string) {
+	t.Helper()
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"issue\" ] && [ \"$2\" = \"view\" ]; then\n" +
+		"  echo '{\"title\":\"Stub Issue\",\"body\":\"Stub issue body\"}'\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"exit 1\n"
+	if err := os.WriteFile(filepath.Join(binDir, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (e *autoImportEnv) writeConfig(t *testing.T, body string) {
@@ -1354,9 +1372,14 @@ func TestAutoImportMalformedConfigIsError(t *testing.T) {
 func TestAutoImportSkipsRegisteredRepo(t *testing.T) {
 	env := newAutoImportEnv(t)
 	existing := t.TempDir()
-	registerImportedRepo(t, existing, "acme", "widget")
-	// registerImportedRepo resets SHUTTLE_HOME; follow it.
-	env.home = os.Getenv("SHUTTLE_HOME")
+	reg, err := registry.Open(filepath.Join(env.home, "registry.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Upsert(registry.Repo{Owner: "acme", Name: "widget", URL: "https://github.com/acme/widget", Path: existing}); err != nil {
+		t.Fatal(err)
+	}
+	_ = reg.Close()
 
 	cwd, _, _, err := env.resolve(autoImportFlags{Import: true})
 	if err != nil {
@@ -1579,7 +1602,10 @@ Run `rg -n 'resolveRunInput\(' internal` and confirm the only call sites are the
 - [ ] **Step 5: Run tests to verify they pass**
 
 Run: `go test ./internal/cli/ -v 2>&1 | tail -40`
-Expected: PASS, including the existing e2e tests (`TestE2ESDLCIssueSmoke` etc.). Rerun unsandboxed if go-git / temp-dir errors appear.
+Expected: PASS (default build; the new tests are self-contained and do not need the `integration` tag).
+
+Then run the tagged e2e suite, which exercises `resolveRunInput` through real `run --issue` flows: `go test -tags=integration -count=1 ./internal/cli/... 2>&1 | tail -30`
+Expected: PASS. Rerun unsandboxed if go-git / temp-dir errors appear.
 
 - [ ] **Step 6: Commit**
 
@@ -2002,7 +2028,7 @@ In `docs/ROADMAP.md`:
 
 Run: `gofmt -l internal api cmd` and expect no output.
 Run: `go vet ./...` and expect no output.
-Run: `go test ./... 2>&1 | tail -30`
+Run: `go test ./... 2>&1 | tail -30` and `go test -tags=integration -count=1 ./internal/cli/... 2>&1 | tail -30`
 Expected: every package `ok`. If go-git / temp-dir or module-cache `operation not permitted` errors appear, rerun the same command unsandboxed; do not mark the task done on sandbox failures.
 
 - [ ] **Step 5: Commit**
