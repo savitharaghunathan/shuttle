@@ -1,5 +1,3 @@
-export const longTimeoutMs = 30 * 60 * 1000;
-
 export async function apiJSON<T>(
   path: string,
   init: RequestInit & { timeoutMs?: number } = {},

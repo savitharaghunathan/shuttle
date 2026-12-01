@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,26 @@ import (
 	"github.com/savitharaghunathan/shuttle/internal/worker"
 	"github.com/savitharaghunathan/shuttle/internal/worker/workertest"
 )
+
+// blockingWorker blocks in Execute until release is closed (or ctx cancels).
+type blockingWorker struct {
+	release <-chan struct{}
+	started chan struct{}
+	once    sync.Once
+	result  worker.Result
+}
+
+func (w *blockingWorker) Name() string { return "fake" }
+
+func (w *blockingWorker) Execute(ctx context.Context, _ worker.Request) (worker.Result, error) {
+	w.once.Do(func() { close(w.started) })
+	select {
+	case <-w.release:
+		return w.result, nil
+	case <-ctx.Done():
+		return worker.Result{Status: worker.StatusFailed}, ctx.Err()
+	}
+}
 
 type recoveryTestEnv struct {
 	t       *testing.T
@@ -97,7 +118,7 @@ func (e *recoveryTestEnv) get(path string) *httptest.ResponseRecorder {
 
 func (e *recoveryTestEnv) createRun(body string) (id, status string) {
 	e.t.Helper()
-	resp := e.post("/v1/runs", body)
+	resp := e.post("/v1/runs?wait=1", body)
 	if resp.Code != http.StatusCreated {
 		e.t.Fatalf("POST /v1/runs status=%d body=%s", resp.Code, resp.Body.String())
 	}
@@ -146,7 +167,7 @@ func TestCreateRunAndGetStatus(t *testing.T) {
 	})
 
 	body := bytes.NewBufferString(`{"template_id":"demo"}`)
-	createReq := httptest.NewRequest(http.MethodPost, "/v1/runs", body)
+	createReq := httptest.NewRequest(http.MethodPost, "/v1/runs?wait=1", body)
 	createReq = createReq.WithContext(context.Background())
 	createReq.Header.Set("Content-Type", "application/json")
 	createResp := httptest.NewRecorder()
@@ -260,7 +281,7 @@ func TestListRunsEndpoint(t *testing.T) {
 	// create two runs
 	for i := 0; i < 2; i++ {
 		body := bytes.NewBufferString(`{"template_id":"demo"}`)
-		createReq := httptest.NewRequest(http.MethodPost, "/v1/runs", body)
+		createReq := httptest.NewRequest(http.MethodPost, "/v1/runs?wait=1", body)
 		createReq = createReq.WithContext(context.Background())
 		createReq.Header.Set("Content-Type", "application/json")
 		createResp := httptest.NewRecorder()
@@ -322,7 +343,7 @@ func TestResumeEndpoint(t *testing.T) {
 	})
 
 	body := bytes.NewBufferString(`{"template_id":"demo"}`)
-	createReq := httptest.NewRequest(http.MethodPost, "/v1/runs", body)
+	createReq := httptest.NewRequest(http.MethodPost, "/v1/runs?wait=1", body)
 	createReq = createReq.WithContext(context.Background())
 	createReq.Header.Set("Content-Type", "application/json")
 	createResp := httptest.NewRecorder()
@@ -347,7 +368,7 @@ func TestResumeEndpoint(t *testing.T) {
 		"build": {Status: worker.StatusSucceeded, Summary: "built"},
 	}))
 
-	resReq := httptest.NewRequest(http.MethodPost, "/v1/runs/"+created.ID+"/resume", nil)
+	resReq := httptest.NewRequest(http.MethodPost, "/v1/runs/"+created.ID+"/resume?wait=1", nil)
 	resResp := httptest.NewRecorder()
 	handler.ServeHTTP(resResp, resReq)
 	if resResp.Code != http.StatusOK {
@@ -413,7 +434,7 @@ func TestRetryEndpointWarnings(t *testing.T) {
 	})
 
 	body := bytes.NewBufferString(`{"template_id":"demo","spec_path":"` + specPath + `"}`)
-	createReq := httptest.NewRequest(http.MethodPost, "/v1/runs", body)
+	createReq := httptest.NewRequest(http.MethodPost, "/v1/runs?wait=1", body)
 	createReq = createReq.WithContext(context.Background())
 	createReq.Header.Set("Content-Type", "application/json")
 	createResp := httptest.NewRecorder()
@@ -432,7 +453,7 @@ func TestRetryEndpointWarnings(t *testing.T) {
 		t.Fatalf("created status=%q want failed", created.Status)
 	}
 
-	retryReq := httptest.NewRequest(http.MethodPost, "/v1/runs/"+created.ID+"/retry", nil)
+	retryReq := httptest.NewRequest(http.MethodPost, "/v1/runs/"+created.ID+"/retry?wait=1", nil)
 	retryResp := httptest.NewRecorder()
 	handler.ServeHTTP(retryResp, retryReq)
 	if retryResp.Code != http.StatusCreated {
@@ -486,7 +507,7 @@ func TestResumeEndpointRunIDPrefix(t *testing.T) {
 	if len(prefix) > 8 {
 		prefix = prefix[:8]
 	}
-	resp := env.post("/v1/runs/"+prefix+"/resume", "")
+	resp := env.post("/v1/runs/"+prefix+"/resume?wait=1", "")
 	if resp.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
 	}
@@ -521,7 +542,7 @@ func TestRetryEndpointSuccess(t *testing.T) {
 		"build": {Status: worker.StatusSucceeded, Summary: "ok"},
 	}))
 
-	resp := env.post("/v1/runs/"+parentID+"/retry", `{"agent":"shell"}`)
+	resp := env.post("/v1/runs/"+parentID+"/retry?wait=1", `{"agent":"shell"}`)
 	if resp.Code != http.StatusCreated {
 		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
 	}
@@ -570,7 +591,7 @@ func TestRetryEndpointSucceededRequiresForce(t *testing.T) {
 		t.Fatalf("retry without force status=%d body=%s want 409", resp.Code, resp.Body.String())
 	}
 
-	forced := env.post("/v1/runs/"+parentID+"/retry", `{"force":true}`)
+	forced := env.post("/v1/runs/"+parentID+"/retry?wait=1", `{"force":true}`)
 	if forced.Code != http.StatusCreated {
 		t.Fatalf("forced retry status=%d body=%s", forced.Code, forced.Body.String())
 	}
@@ -741,7 +762,7 @@ func TestCreateRunRejectsRelativeSpecPath(t *testing.T) {
 func TestCreateRunHeadlessSwapsSDLC(t *testing.T) {
 	env := newParityTestEnv(t, nil, nil)
 	spec := writeSpecFile(t, env.dir)
-	resp := env.post("/v1/runs", `{"template_id":"sdlc","headless":true,"spec_path":"`+spec+`"}`)
+	resp := env.post("/v1/runs?wait=1", `{"template_id":"sdlc","headless":true,"spec_path":"`+spec+`"}`)
 	assertStatus(t, resp, http.StatusCreated, "")
 	if _, templateID, _, _ := decodeRun(t, resp); templateID != "sdlc-headless" {
 		t.Fatalf("template_id = %q, want sdlc-headless", templateID)
@@ -751,7 +772,7 @@ func TestCreateRunHeadlessSwapsSDLC(t *testing.T) {
 func TestCreateRunHeadlessAlreadyHeadlessIsNoop(t *testing.T) {
 	env := newParityTestEnv(t, nil, nil)
 	spec := writeSpecFile(t, env.dir)
-	resp := env.post("/v1/runs", `{"template_id":"sdlc-headless","headless":true,"spec_path":"`+spec+`"}`)
+	resp := env.post("/v1/runs?wait=1", `{"template_id":"sdlc-headless","headless":true,"spec_path":"`+spec+`"}`)
 	assertStatus(t, resp, http.StatusCreated, "")
 	if _, templateID, _, _ := decodeRun(t, resp); templateID != "sdlc-headless" {
 		t.Fatalf("template_id = %q, want sdlc-headless", templateID)
@@ -771,11 +792,11 @@ func TestCreateRunIssueURLFetchesSpecContent(t *testing.T) {
 	)
 	servedDir = env.dir
 
-	resp := env.post("/v1/runs", `{"template_id":"sdlc","issue_url":"https://github.com/acme/widget/issues/42","cwd":"/tmp/ignored"}`)
+	resp := env.post("/v1/runs?wait=1", `{"template_id":"sdlc","issue_url":"https://github.com/acme/widget/issues/42"}`)
 	assertStatus(t, resp, http.StatusCreated, "")
 	_, _, cwd, runDir := decodeRun(t, resp)
 	if cwd != env.dir {
-		t.Fatalf("cwd = %q, want served dir %q (request cwd ignored on issue path)", cwd, env.dir)
+		t.Fatalf("cwd = %q, want served dir %q", cwd, env.dir)
 	}
 	spec, err := os.ReadFile(filepath.Join(runDir, "inputs", "spec.md"))
 	if err != nil {
@@ -816,7 +837,7 @@ func TestCreateRunIssueUsesHomeRegistry(t *testing.T) {
 	}
 	_ = reg.Close()
 
-	resp := env.post("/v1/runs", `{"template_id":"sdlc","issue_url":"https://github.com/acme/widget/issues/7"}`)
+	resp := env.post("/v1/runs?wait=1", `{"template_id":"sdlc","issue_url":"https://github.com/acme/widget/issues/7"}`)
 	assertStatus(t, resp, http.StatusCreated, `"issue_ref":"acme/widget#7"`)
 
 	resp = env.post("/v1/runs", `{"template_id":"sdlc","issue_url":"https://github.com/acme/other/issues/7"}`)
@@ -846,7 +867,34 @@ func TestCreateRunUnknownTemplateIs400(t *testing.T) {
 
 func TestCreateRunDemoStillWorksWithoutSpec(t *testing.T) {
 	env := newParityTestEnv(t, nil, nil)
-	assertStatus(t, env.post("/v1/runs", `{"template_id":"demo"}`), http.StatusCreated, "")
+	assertStatus(t, env.post("/v1/runs?wait=1", `{"template_id":"demo"}`), http.StatusCreated, "")
+}
+
+func TestCreateRunRejectsNonEmptyCWD(t *testing.T) {
+	env := newParityTestEnv(t, nil, nil)
+	resp := env.post("/v1/runs", `{"template_id":"demo","cwd":"/tmp/other"}`)
+	if resp.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body=%s want 400", resp.Code, resp.Body.String())
+	}
+	want := "cwd is not supported; runs use the served repository"
+	if !strings.Contains(resp.Body.String(), want) {
+		t.Fatalf("body=%s want %q", resp.Body.String(), want)
+	}
+}
+
+func TestCreateRunOmitsCWDUsesServed(t *testing.T) {
+	env := newParityTestEnv(t, nil, nil)
+	resp := env.post("/v1/runs?wait=1", `{"template_id":"demo"}`)
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var got struct {
+		CWD string `json:"cwd"`
+	}
+	_ = json.Unmarshal(resp.Body.Bytes(), &got)
+	if got.CWD != env.dir {
+		t.Fatalf("cwd=%q want served %q", got.CWD, env.dir)
+	}
 }
 
 func TestRunJSONIncludesOutputsMode(t *testing.T) {
@@ -872,7 +920,7 @@ func TestRunJSONIncludesOutputsMode(t *testing.T) {
 
 	spec := writeSpecFile(t, dir)
 	for template, want := range map[string]string{"sdlc": "strict", "custom": "bridge"} {
-		resp := env.post("/v1/runs", `{"template_id":"`+template+`","spec_path":"`+spec+`"}`)
+		resp := env.post("/v1/runs?wait=1", `{"template_id":"`+template+`","spec_path":"`+spec+`"}`)
 		assertStatus(t, resp, http.StatusCreated, `"outputs_mode":"`+want+`"`)
 	}
 
@@ -949,6 +997,156 @@ func TestGetStageLogReturnsTextWithTruncatedHeader(t *testing.T) {
 	}
 }
 
+func TestGetArtifactsListAndFile(t *testing.T) {
+	env := newRecoveryTestEnv(t, map[string]worker.Result{
+		"build": {Status: worker.StatusSucceeded, Summary: "built"},
+	})
+	id, _ := env.createRun(`{"template_id":"demo"}`)
+	run, err := env.store.GetRun(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summaryPath := filepath.Join(run.RunDir, "artifacts", "plan", "summary")
+	if err := os.MkdirAll(filepath.Dir(summaryPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(summaryPath, []byte("the plan\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	listResp := env.get("/v1/runs/" + id + "/artifacts")
+	if listResp.Code != http.StatusOK {
+		t.Fatalf("list status=%d body=%s", listResp.Code, listResp.Body.String())
+	}
+	var listed struct {
+		Artifacts []struct {
+			Name string `json:"name"`
+			Size int64  `json:"size"`
+		} `json:"artifacts"`
+	}
+	if err := json.Unmarshal(listResp.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, a := range listed.Artifacts {
+		if a.Name == "plan/summary" {
+			found = true
+			if a.Size != int64(len("the plan\n")) {
+				t.Fatalf("plan/summary size=%d want %d", a.Size, len("the plan\n"))
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("list missing plan/summary: %+v", listed.Artifacts)
+	}
+
+	fileResp := env.get("/v1/runs/" + id + "/artifacts/plan/summary")
+	if fileResp.Code != http.StatusOK {
+		t.Fatalf("get status=%d body=%s", fileResp.Code, fileResp.Body.String())
+	}
+	if got := fileResp.Header().Get("Content-Type"); got != "application/octet-stream" {
+		t.Fatalf("Content-Type=%q want application/octet-stream", got)
+	}
+	if fileResp.Body.String() != "the plan\n" {
+		t.Fatalf("body=%q want %q", fileResp.Body.String(), "the plan\n")
+	}
+}
+
+func TestGetArtifactAmbiguousNameIs400(t *testing.T) {
+	env := newRecoveryTestEnv(t, map[string]worker.Result{
+		"build": {Status: worker.StatusSucceeded, Summary: "built"},
+	})
+	id, _ := env.createRun(`{"template_id":"demo"}`)
+	run, err := env.store.GetRun(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"plan/summary", "plan/notes"} {
+		path := filepath.Join(run.RunDir, "artifacts", filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(rel+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	resp := env.get("/v1/runs/" + id + "/artifacts/plan")
+	if resp.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body=%s want 400", resp.Code, resp.Body.String())
+	}
+	if !strings.Contains(resp.Body.String(), "ambiguous artifact name") {
+		t.Fatalf("body=%s want ambiguous artifact name", resp.Body.String())
+	}
+
+	exact := env.get("/v1/runs/" + id + "/artifacts/plan/summary")
+	if exact.Code != http.StatusOK {
+		t.Fatalf("exact get status=%d body=%s want 200", exact.Code, exact.Body.String())
+	}
+}
+
+func TestGetArtifactRejectsEscape(t *testing.T) {
+	env := newRecoveryTestEnv(t, map[string]worker.Result{
+		"build": {Status: worker.StatusSucceeded, Summary: "built"},
+	})
+	id, _ := env.createRun(`{"template_id":"demo"}`)
+
+	for _, path := range []string{
+		"/v1/runs/" + id + "/artifacts/..%2F..%2Fetc/passwd",
+		"/v1/runs/" + id + "/artifacts/foo/../../etc/passwd",
+	} {
+		resp := env.get(path)
+		if resp.Code != http.StatusBadRequest {
+			t.Fatalf("GET %s status=%d want 400; body=%s", path, resp.Code, resp.Body.String())
+		}
+	}
+}
+
+func TestGetArtifactTruncatesLargeFile(t *testing.T) {
+	env := newRecoveryTestEnv(t, map[string]worker.Result{
+		"build": {Status: worker.StatusSucceeded, Summary: "built"},
+	})
+	id, _ := env.createRun(`{"template_id":"demo"}`)
+	run, err := env.store.GetRun(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(run.RunDir, "artifacts", "plan", "summary")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", api.MaxLogBytes+10)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := env.get("/v1/runs/" + id + "/artifacts/plan/summary")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if got := resp.Header().Get("X-Shuttle-Truncated"); got != "true" {
+		t.Fatalf("X-Shuttle-Truncated=%q want true", got)
+	}
+	if resp.Body.Len() != api.MaxLogBytes {
+		t.Fatalf("body len=%d want %d", resp.Body.Len(), api.MaxLogBytes)
+	}
+}
+
+func TestOpenAPIServed(t *testing.T) {
+	env := newRecoveryTestEnv(t, nil)
+	req := httptest.NewRequest(http.MethodGet, "/openapi.yaml", nil)
+	rec := httptest.NewRecorder()
+	env.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/yaml") {
+		t.Fatalf("Content-Type=%q", ct)
+	}
+	if !strings.Contains(rec.Body.String(), "openapi:") {
+		t.Fatalf("body missing openapi doc")
+	}
+}
+
 func TestSPADoesNotShadowAPI(t *testing.T) {
 	env := newRecoveryTestEnv(t, nil)
 
@@ -976,4 +1174,311 @@ func TestSPADoesNotShadowAPI(t *testing.T) {
 	if !strings.Contains(body, `<div id="root"></div>`) && !strings.Contains(body, "Shuttle") {
 		t.Fatalf("GET /runs/fake body missing SPA shell markers: %q", body)
 	}
+}
+
+func pollRunStatus(t *testing.T, env *recoveryTestEnv, id string, want string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		resp := env.get("/v1/runs/" + id)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("GET /v1/runs/%s status=%d body=%s", id, resp.Code, resp.Body.String())
+		}
+		var got struct {
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(resp.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Status == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for run %s status %q", id, want)
+}
+
+func TestCreateRunAsyncReturnsBeforeCompletion(t *testing.T) {
+	dir := t.TempDir()
+	s, err := store.Open(filepath.Join(dir, "shuttle.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	release := make(chan struct{})
+	bw := &blockingWorker{
+		release: release,
+		started: make(chan struct{}),
+		result:  worker.Result{Status: worker.StatusSucceeded, Summary: "done"},
+	}
+	reg := worker.NewRegistry(nil)
+	reg.Register("fake", bw)
+	cfg := &config.Config{
+		WorkRoot:       filepath.Join(dir, ".shuttle"),
+		Concurrency:    1,
+		DefaultWorker:  "fake",
+		DefaultTimeout: 5 * time.Minute,
+	}
+	eng := pipeline.NewEngine(s, reg, cfg)
+	eng.RetryBackoff = 0
+	eng.TemplateLoader = func(id string) (*pipeline.Pipeline, error) {
+		return &pipeline.Pipeline{ID: id, Stages: []pipeline.Stage{{ID: "build"}}}, nil
+	}
+	handler := api.NewHandler(eng, api.Options{CWD: dir, PipelineIDs: []string{"demo"}})
+	env := &recoveryTestEnv{t: t, dir: dir, handler: handler, store: s, reg: reg}
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- env.post("/v1/runs", `{"template_id":"demo"}`)
+	}()
+
+	select {
+	case <-bw.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not start")
+	}
+
+	var resp *httptest.ResponseRecorder
+	select {
+	case resp = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("async create did not return while worker blocked")
+	}
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s want 201", resp.Code, resp.Body.String())
+	}
+	var created struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Status != string(store.RunStatusRunning) {
+		t.Fatalf("status=%q want running", created.Status)
+	}
+
+	close(release)
+	pollRunStatus(t, env, created.ID, string(store.RunStatusSucceeded), 3*time.Second)
+}
+
+func TestResumeApproveAsyncStatusCodes(t *testing.T) {
+	dir := t.TempDir()
+	s, err := store.Open(filepath.Join(dir, "shuttle.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	reg := worker.NewRegistry(nil)
+	reg.Register("fake", workertest.NewFakeWorker(map[string]worker.Result{
+		"a": {Status: worker.StatusSucceeded, Summary: "a ok"},
+		"c": {Status: worker.StatusSucceeded, Summary: "c ok"},
+	}))
+	cfg := &config.Config{
+		WorkRoot:       filepath.Join(dir, ".shuttle"),
+		Concurrency:    1,
+		DefaultWorker:  "fake",
+		DefaultTimeout: 5 * time.Minute,
+	}
+	eng := pipeline.NewEngine(s, reg, cfg)
+	eng.RetryBackoff = 0
+	eng.TemplateLoader = func(id string) (*pipeline.Pipeline, error) {
+		return &pipeline.Pipeline{
+			ID: id,
+			Stages: []pipeline.Stage{
+				{ID: "a"},
+				{ID: "gate", Worker: "manual", DependsOn: []string{"a"}},
+				{ID: "c", DependsOn: []string{"gate"}},
+			},
+		}, nil
+	}
+	handler := api.NewHandler(eng, api.Options{CWD: dir, PipelineIDs: []string{"demo"}})
+	env := &recoveryTestEnv{t: t, dir: dir, handler: handler, store: s, reg: reg}
+
+	id, status := env.createRun(`{"template_id":"demo"}`)
+	if status != string(store.RunStatusBlocked) {
+		t.Fatalf("precondition status=%q want blocked", status)
+	}
+
+	reject := env.post("/v1/runs/"+id+"/reject", `{"stage_id":"gate","message":"no"}`)
+	if reject.Code != http.StatusOK {
+		t.Fatalf("reject status=%d body=%s", reject.Code, reject.Body.String())
+	}
+
+	resume := env.post("/v1/runs/"+id+"/resume", "")
+	if resume.Code != http.StatusAccepted {
+		t.Fatalf("async resume status=%d body=%s want 202", resume.Code, resume.Body.String())
+	}
+	pollRunStatus(t, env, id, string(store.RunStatusBlocked), 3*time.Second)
+
+	approve := env.post("/v1/runs/"+id+"/approve", `{"stage_id":"gate","message":"ok"}`)
+	if approve.Code != http.StatusAccepted {
+		t.Fatalf("async approve status=%d body=%s want 202", approve.Code, approve.Body.String())
+	}
+	pollRunStatus(t, env, id, string(store.RunStatusSucceeded), 3*time.Second)
+
+	// wait preserves prior codes
+	id2, status2 := env.createRun(`{"template_id":"demo"}`)
+	if status2 != string(store.RunStatusBlocked) {
+		t.Fatalf("precondition2 status=%q want blocked", status2)
+	}
+	approveWait := env.post("/v1/runs/"+id2+"/approve?wait=1", `{"stage_id":"gate","message":"ok"}`)
+	if approveWait.Code != http.StatusOK {
+		t.Fatalf("wait approve status=%d body=%s want 200", approveWait.Code, approveWait.Body.String())
+	}
+}
+
+func TestDriveSingleFlightConflict(t *testing.T) {
+	dir := t.TempDir()
+	s, err := store.Open(filepath.Join(dir, "shuttle.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	release := make(chan struct{})
+	bw := &blockingWorker{
+		release: release,
+		started: make(chan struct{}),
+		result:  worker.Result{Status: worker.StatusSucceeded, Summary: "done"},
+	}
+	reg := worker.NewRegistry(nil)
+	reg.Register("fake", bw)
+	cfg := &config.Config{
+		WorkRoot:       filepath.Join(dir, ".shuttle"),
+		Concurrency:    1,
+		DefaultWorker:  "fake",
+		DefaultTimeout: 5 * time.Minute,
+	}
+	eng := pipeline.NewEngine(s, reg, cfg)
+	eng.RetryBackoff = 0
+	eng.TemplateLoader = func(id string) (*pipeline.Pipeline, error) {
+		return &pipeline.Pipeline{ID: id, Stages: []pipeline.Stage{{ID: "build"}}}, nil
+	}
+	handler := api.NewHandler(eng, api.Options{CWD: dir, PipelineIDs: []string{"demo"}})
+	env := &recoveryTestEnv{t: t, dir: dir, handler: handler, store: s, reg: reg}
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- env.post("/v1/runs", `{"template_id":"demo"}`)
+	}()
+
+	select {
+	case <-bw.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not start")
+	}
+	var createResp *httptest.ResponseRecorder
+	select {
+	case createResp = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("async create did not return")
+	}
+	if createResp.Code != http.StatusCreated {
+		t.Fatalf("create status=%d body=%s", createResp.Code, createResp.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(createResp.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	conflict := env.post("/v1/runs/"+created.ID+"/resume", "")
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("status=%d body=%s want 409", conflict.Code, conflict.Body.String())
+	}
+	if !strings.Contains(conflict.Body.String(), "already driving") {
+		t.Fatalf("body=%s want already driving", conflict.Body.String())
+	}
+
+	close(release)
+	pollRunStatus(t, env, created.ID, string(store.RunStatusSucceeded), 3*time.Second)
+}
+
+func TestRetryAsyncReturns201BeforeCompletion(t *testing.T) {
+	dir := t.TempDir()
+	s, err := store.Open(filepath.Join(dir, "shuttle.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	reg := worker.NewRegistry(nil)
+	reg.Register("fake", workertest.NewFakeWorker(map[string]worker.Result{
+		"build": {Status: worker.StatusFailed, Summary: "failed"},
+	}))
+	cfg := &config.Config{
+		WorkRoot:       filepath.Join(dir, ".shuttle"),
+		Concurrency:    1,
+		DefaultWorker:  "fake",
+		DefaultTimeout: 5 * time.Minute,
+	}
+	eng := pipeline.NewEngine(s, reg, cfg)
+	eng.RetryBackoff = 0
+	eng.TemplateLoader = func(id string) (*pipeline.Pipeline, error) {
+		return &pipeline.Pipeline{ID: id, Stages: []pipeline.Stage{{ID: "build"}}}, nil
+	}
+	handler := api.NewHandler(eng, api.Options{CWD: dir, PipelineIDs: []string{"demo"}})
+	env := &recoveryTestEnv{t: t, dir: dir, handler: handler, store: s, reg: reg}
+
+	parentID, status := env.createRun(`{"template_id":"demo","spec_path":"` + writeSpecFile(t, dir) + `"}`)
+	if status != string(store.RunStatusFailed) {
+		t.Fatalf("precondition status=%q want failed", status)
+	}
+
+	release := make(chan struct{})
+	bw := &blockingWorker{
+		release: release,
+		started: make(chan struct{}),
+		result:  worker.Result{Status: worker.StatusSucceeded, Summary: "retried"},
+	}
+	reg.Register("fake", bw)
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- env.post("/v1/runs/"+parentID+"/retry", `{}`)
+	}()
+
+	select {
+	case <-bw.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("retry worker did not start")
+	}
+
+	var resp *httptest.ResponseRecorder
+	select {
+	case resp = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("async retry did not return while worker blocked")
+	}
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s want 201", resp.Code, resp.Body.String())
+	}
+	var created struct {
+		ID          string   `json:"id"`
+		ParentRunID string   `json:"parent_run_id"`
+		Status      string   `json:"status"`
+		Warnings    []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.ID == "" || created.ID == parentID {
+		t.Fatalf("id=%q want new run id", created.ID)
+	}
+	if created.ParentRunID != parentID {
+		t.Fatalf("parent_run_id=%q want %q", created.ParentRunID, parentID)
+	}
+	if created.Status != string(store.RunStatusRunning) {
+		t.Fatalf("status=%q want running", created.Status)
+	}
+	if created.Warnings == nil {
+		t.Fatal("warnings missing (want [])")
+	}
+
+	close(release)
+	pollRunStatus(t, env, created.ID, string(store.RunStatusSucceeded), 3*time.Second)
 }

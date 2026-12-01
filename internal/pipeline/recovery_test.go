@@ -40,6 +40,56 @@ func (w *scriptedWorker) Execute(_ context.Context, req worker.Request) (worker.
 	}
 }
 
+func TestResumePrepareDoesNotDrive(t *testing.T) {
+	eng, dir := newTestEngine(t, nil)
+	scripted := &scriptedWorker{
+		seq: map[string][]worker.Result{
+			"impl": {
+				{Status: worker.StatusFailed, Summary: "boom"},
+				{Status: worker.StatusSucceeded, Summary: "ok"},
+			},
+			"done": {{Status: worker.StatusSucceeded, Summary: "done"}},
+		},
+		calls: map[string]int{},
+	}
+	eng.Registry.Register("fake", scripted)
+
+	p := &Pipeline{ID: "t", Stages: []Stage{
+		{ID: "impl", Retries: 0},
+		{ID: "done", DependsOn: []string{"impl"}},
+	}}
+	eng.TemplateLoader = func(id string) (*Pipeline, error) { return p, nil }
+
+	ctx := context.Background()
+	runID, err := eng.StartRun(ctx, StartParams{TemplateID: "t", Pipeline: p, CWD: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = eng.RunUntilBlockOrDone(ctx, runID)
+	run, _ := eng.Store.GetRun(runID)
+	if run.Status != store.RunStatusFailed {
+		t.Fatalf("precondition: run=%s want failed", run.Status)
+	}
+
+	if err := eng.ResumePrepare(ctx, runID); err != nil {
+		t.Fatalf("ResumePrepare: %v", err)
+	}
+	run, _ = eng.Store.GetRun(runID)
+	if run.Status != store.RunStatusRunning {
+		t.Fatalf("after prepare run=%s want running", run.Status)
+	}
+	sm := stageMap(t, eng, runID)
+	if sm["impl"].Status != store.StageStatusReady {
+		t.Fatalf("impl=%s want ready", sm["impl"].Status)
+	}
+	if sm["done"].Status != store.StageStatusPending {
+		t.Fatalf("done=%s want pending", sm["done"].Status)
+	}
+	if scripted.calls["impl"] != 1 {
+		t.Fatalf("impl calls=%d want 1 (prepare must not drive)", scripted.calls["impl"])
+	}
+}
+
 func TestResumeFromFailedStage(t *testing.T) {
 	eng, dir := newTestEngine(t, nil)
 	scripted := &scriptedWorker{

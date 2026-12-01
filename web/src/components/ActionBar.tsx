@@ -4,7 +4,7 @@ import {
   canRetry,
   waitingGateStageId,
 } from "../api/actions";
-import { apiJSON, longTimeoutMs } from "../api/client";
+import { apiJSON } from "../api/client";
 import type { Run } from "../api/types";
 
 type Props = {
@@ -63,7 +63,6 @@ export default function ActionBar({
             runAction("Resume", async () => {
               const updated = await apiJSON<Run>(`/v1/runs/${run.id}/resume`, {
                 method: "POST",
-                timeoutMs: longTimeoutMs,
               });
               onUpdated(updated);
             })
@@ -82,7 +81,6 @@ export default function ActionBar({
                 `/v1/runs/${run.id}/retry`,
                 {
                   method: "POST",
-                  timeoutMs: longTimeoutMs,
                 },
               );
               onRetryCreated(created.id);
@@ -119,7 +117,6 @@ export default function ActionBar({
                   `/v1/runs/${run.id}/approve`,
                   {
                     method: "POST",
-                    timeoutMs: longTimeoutMs,
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ stage_id: gateId }),
                   },
@@ -139,7 +136,6 @@ export default function ActionBar({
                   `/v1/runs/${run.id}/reject`,
                   {
                     method: "POST",
-                    timeoutMs: longTimeoutMs,
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ stage_id: gateId }),
                   },

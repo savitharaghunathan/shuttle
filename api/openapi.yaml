@@ -1,0 +1,456 @@
+openapi: 3.0.3
+info:
+  title: Shuttle API
+  version: "1.0"
+  description: |
+    Localhost HTTP API for shuttle serve. Runs execute against the repository
+    the server was started in. Create/resume/approve/retry are non-blocking by
+    default; pass wait=1 (or wait=true) to block until the drive settles.
+servers:
+  - url: http://127.0.0.1:8080
+paths:
+  /openapi.yaml:
+    get:
+      summary: OpenAPI document
+      operationId: getOpenAPI
+      responses:
+        "200":
+          description: OpenAPI 3 YAML
+          content:
+            application/yaml:
+              schema:
+                type: string
+  /v1/pipelines:
+    get:
+      summary: List known pipeline template IDs
+      operationId: listPipelines
+      responses:
+        "200":
+          description: Pipeline list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PipelineList"
+  /v1/runs:
+    get:
+      summary: List runs
+      operationId: listRuns
+      parameters:
+        - name: agent
+          in: query
+          schema: { type: string }
+        - name: model
+          in: query
+          description: Filter by model; use "unset" for empty model
+          schema: { type: string }
+        - name: template
+          in: query
+          schema: { type: string }
+        - name: issue
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          description: Comma-separated run statuses
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer }
+        - name: since
+          in: query
+          description: Duration (e.g. 24h), Nd days, or YYYY-MM-DD
+          schema: { type: string }
+        - name: parent
+          in: query
+          description: Parent run id or prefix
+          schema: { type: string }
+      responses:
+        "200":
+          description: Run summaries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/RunSummary"
+        "500":
+          $ref: "#/components/responses/Error"
+    post:
+      summary: Create and start a run
+      operationId: createRun
+      parameters:
+        - $ref: "#/components/parameters/Wait"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRunRequest"
+      responses:
+        "201":
+          description: Run created (async by default; with wait=1, body reflects settled state)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Run"
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          description: Run already driving
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/Error"
+  /v1/runs/{id}:
+    get:
+      summary: Get a run
+      operationId: getRun
+      parameters:
+        - $ref: "#/components/parameters/RunID"
+      responses:
+        "200":
+          description: Run detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Run"
+        "404":
+          $ref: "#/components/responses/Error"
+  /v1/runs/{id}/resume:
+    post:
+      summary: Resume a blocked or interrupted run
+      operationId: resumeRun
+      parameters:
+        - $ref: "#/components/parameters/RunID"
+        - $ref: "#/components/parameters/Wait"
+      responses:
+        "200":
+          description: Settled run (wait=1)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Run"
+        "202":
+          description: Accepted; drive continues asynchronously
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Run"
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+  /v1/runs/{id}/retry:
+    post:
+      summary: Retry a failed run (creates a child run)
+      operationId: retryRun
+      parameters:
+        - $ref: "#/components/parameters/RunID"
+        - $ref: "#/components/parameters/Wait"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RetryRequest"
+      responses:
+        "201":
+          description: Child run created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RetryResponse"
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+  /v1/runs/{id}/cancel:
+    post:
+      summary: Cancel a run
+      operationId: cancelRun
+      parameters:
+        - $ref: "#/components/parameters/RunID"
+      responses:
+        "200":
+          description: Run after cancel
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Run"
+        "404":
+          $ref: "#/components/responses/Error"
+  /v1/runs/{id}/approve:
+    post:
+      summary: Approve a gate stage and continue
+      operationId: approveRun
+      parameters:
+        - $ref: "#/components/parameters/RunID"
+        - $ref: "#/components/parameters/Wait"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DecisionRequest"
+      responses:
+        "200":
+          description: Settled run (wait=1)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Run"
+        "202":
+          description: Accepted; drive continues asynchronously
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Run"
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+  /v1/runs/{id}/reject:
+    post:
+      summary: Reject a gate stage
+      operationId: rejectRun
+      parameters:
+        - $ref: "#/components/parameters/RunID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DecisionRequest"
+      responses:
+        "200":
+          description: Run after reject
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Run"
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /v1/runs/{id}/stages/{stage_id}/log:
+    get:
+      summary: Stage log text
+      operationId: getStageLog
+      parameters:
+        - $ref: "#/components/parameters/RunID"
+        - name: stage_id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: tail
+          in: query
+          description: Return only the last N lines
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: Log body (may be truncated to 1 MiB)
+          headers:
+            X-Shuttle-Log-Truncated:
+              description: Present and "true" when the body was capped
+              schema: { type: string }
+          content:
+            text/plain:
+              schema: { type: string }
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /v1/runs/{id}/artifacts:
+    get:
+      summary: List run artifacts
+      operationId: listArtifacts
+      parameters:
+        - $ref: "#/components/parameters/RunID"
+      responses:
+        "200":
+          description: Flattened artifact entries under the run artifacts dir
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArtifactList"
+        "404":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+  /v1/runs/{id}/artifacts/{name}:
+    get:
+      summary: Download an artifact file
+      operationId: getArtifact
+      parameters:
+        - $ref: "#/components/parameters/RunID"
+        - name: name
+          in: path
+          required: true
+          description: Relative path under the run artifacts dir (e.g. plan/summary)
+          schema: { type: string }
+      responses:
+        "200":
+          description: Artifact bytes (may be truncated to 1 MiB)
+          headers:
+            X-Shuttle-Truncated:
+              description: Present and "true" when the body was capped
+              schema: { type: string }
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+components:
+  parameters:
+    RunID:
+      name: id
+      in: path
+      required: true
+      description: Full run id or unique prefix
+      schema: { type: string }
+    Wait:
+      name: wait
+      in: query
+      description: |
+        When "1" or "true", block until the drive settles before returning.
+        Omit for async (create still returns 201; resume/approve return 202).
+      schema:
+        type: string
+        enum: ["1", "true"]
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+    PipelineList:
+      type: object
+      required: [pipelines]
+      properties:
+        pipelines:
+          type: array
+          items:
+            type: object
+            required: [id]
+            properties:
+              id: { type: string }
+    CreateRunRequest:
+      type: object
+      required: [template_id]
+      properties:
+        template_id: { type: string }
+        spec_path:
+          type: string
+          description: Absolute path to a local spec file
+        cwd:
+          type: string
+          description: Rejected if non-empty; runs use the served repository
+        agent: { type: string }
+        model: { type: string }
+        issue_url: { type: string }
+        headless: { type: boolean }
+        remote: { type: boolean }
+    RetryRequest:
+      type: object
+      properties:
+        agent: { type: string }
+        model: { type: string }
+        force: { type: boolean }
+    DecisionRequest:
+      type: object
+      required: [stage_id]
+      properties:
+        stage_id: { type: string }
+        message: { type: string }
+    RetryResponse:
+      type: object
+      required: [id, status, warnings]
+      properties:
+        id: { type: string }
+        parent_run_id: { type: string }
+        status: { type: string }
+        warnings:
+          type: array
+          items: { type: string }
+    Stage:
+      type: object
+      properties:
+        id: { type: string }
+        worker: { type: string }
+        status: { type: string }
+        attempt: { type: integer }
+        retries: { type: integer }
+        summary: { type: string, nullable: true }
+        log_path: { type: string, nullable: true }
+    Run:
+      type: object
+      properties:
+        id: { type: string }
+        template_id: { type: string }
+        status: { type: string }
+        cwd: { type: string }
+        run_dir: { type: string }
+        agent: { type: string }
+        model: { type: string }
+        issue_ref: { type: string }
+        parent_run_id: { type: string }
+        remote: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        current_stage: { type: string }
+        outputs_mode: { type: string }
+        warnings:
+          type: array
+          items: { type: string }
+        stages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Stage"
+    RunSummary:
+      type: object
+      properties:
+        id: { type: string }
+        parent_run_id: { type: string }
+        status: { type: string }
+        agent: { type: string }
+        model: { type: string }
+        template_id: { type: string }
+        issue_ref: { type: string }
+        remote: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        wall_duration: { type: integer }
+        current_stage: { type: string }
+        outputs_mode: { type: string }
+    ArtifactList:
+      type: object
+      required: [artifacts]
+      properties:
+        artifacts:
+          type: array
+          items:
+            type: object
+            required: [name, size]
+            properties:
+              name: { type: string }
+              size: { type: integer, format: int64 }
