@@ -36,7 +36,7 @@ CLI `run` and `POST /v1/runs` share one create-run policy: headless template swa
 Opt-in `--remote` runs agent stages on sticky Claude actors via ate gRPC Control API + HTTP task API. Local `test` / `open_pr` / gates stay local; no local CLI fallback. Requires a pre-provisioned ate cluster (`ate:` in config); kind+podman helpers under `deploy/ate/kind/` for local verify. See `docs/superpowers/specs/2026-11-17-ate-remote-workers-design.md`.
 
 ### Local web dashboard
-Embedded Vite/React UI on `shuttle serve` at `http://127.0.0.1:8080/`: list/detail/logs, create (issue-URL primary; absolute `spec_path` is server-local), resume/retry/approve. Localhost-only and unauthenticated; Node 22+ required to build. Create/resume/approve POSTs can take minutes.
+Embedded Vite/React UI on `shuttle serve` at `http://127.0.0.1:8080/`: list/detail/logs, create (issue-URL primary; absolute `spec_path` is server-local), resume/retry/approve. Localhost-only and unauthenticated; Node 22+ required to build. Create/resume/approve POSTs can take minutes until **API / CLI ergonomics** ships async mutations.
 
 ---
 
@@ -44,10 +44,25 @@ Embedded Vite/React UI on `shuttle serve` at `http://127.0.0.1:8080/`: list/deta
 
 Items are in priority order. Do not start a later item until the one above it has moved to Shipped (or been explicitly re-ranked).
 
-### Full SDLC pipeline
+### API / CLI ergonomics
+**Goal:** Close localhost API trust and usability gaps: reject foreign `cwd` on create, make create/resume/approve non-blocking by default (`?wait=1` escape hatch), expose artifacts over HTTP, and publish OpenAPI for `/v1`.
+
+Active build. Spec: `docs/superpowers/specs/2026-11-30-api-cli-ergonomics-design.md`.
+
+Capabilities to ship:
+
+- Create always binds the served repo cwd; any non-empty request `cwd` → 400.
+- Async create / resume / approve / retry with single-flight server-owned drive; poll `GET /v1/runs/{id}`; `wait=1` keeps blocking (resume/approve async success → 202).
+- `GET /v1/runs/{id}/artifacts` and get-by-name, sandboxed like stage logs; shared list helper with CLI.
+- Checked-in OpenAPI served at `GET /openapi.yaml` (registered before the SPA).
+- Dashboard uses normal mutation timeouts; smoke-test and API completion tests work with async default (`wait=1` / poll).
+
+Out of this item: multi-repo serve, job resources, SSE, spec upload, dashboard artifact UI.
+
+### Full SDLC pipeline (parked)
 **Goal:** Ship the embedded `sdlc` template as a first-class product path: plan → design → implement → test → review → approve → ship.
 
-Implementation is on `main`. Mark Shipped after the dogfood checklist (deferred; not blocking dashboard).
+Implementation is on `main`. **Parked** — dogfood checklist deferred; not the active build while API / CLI ergonomics is in progress. Re-rank explicitly before treating this as Next again.
 
 Capabilities ready:
 
@@ -68,6 +83,9 @@ Explicit import stays the default; auto-import is opt-in behavior for faster ite
 ---
 
 ## Future
+
+### Multi-repo serve
+Per-repo engine binding and long-lived registry on `shuttle serve` (beyond single served cwd). Deferred from API / CLI ergonomics.
 
 ### Team / shared factory
 Multi-user registry, auth, and shared run history — beyond single-user local trust boundary.
