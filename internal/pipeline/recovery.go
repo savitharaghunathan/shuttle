@@ -135,12 +135,11 @@ func copyTree(src, dst string) error {
 	return nil
 }
 
-// ResumeRun resumes a failed or cancelled run by finding the resume point
-// (earliest stage in template order that is failed/cancelled/rejected, or the
-// first skipped stage when the run was cancelled), archiving artifacts for the
-// reset stages, resetting them in the DB, updating the run status to running,
-// and continuing execution.
-func (e *Engine) ResumeRun(ctx context.Context, runID string) error {
+// ResumePrepare resets a failed or cancelled run to the resume point (earliest
+// stage in template order that is failed/cancelled/rejected, or the first
+// skipped stage when the run was cancelled), archives artifacts, and sets
+// status to running. It does not drive the pipeline.
+func (e *Engine) ResumePrepare(ctx context.Context, runID string) error {
 	run, err := e.Store.GetRun(runID)
 	if err != nil {
 		return err
@@ -225,11 +224,20 @@ func (e *Engine) ResumeRun(ctx context.Context, runID string) error {
 		return err
 	}
 	// refresh cached pipeline/runOpts already done by EnsurePipeline
+	return nil
+}
+
+// ResumeRun prepares a failed/cancelled run then drives until block or done.
+func (e *Engine) ResumeRun(ctx context.Context, runID string) error {
+	if err := e.ResumePrepare(ctx, runID); err != nil {
+		return err
+	}
 	return e.RunUntilBlockOrDone(ctx, runID)
 }
 
-// RetryRun creates a new run reusing a parent's spec and honoring overrides.
-func (e *Engine) RetryRun(ctx context.Context, runID string, p RetryParams) (RetryResult, error) {
+// RetryPrepare creates a new run reusing a parent's spec and honoring overrides.
+// It does not drive the new run.
+func (e *Engine) RetryPrepare(ctx context.Context, runID string, p RetryParams) (RetryResult, error) {
 	parent, err := e.Store.GetRun(runID)
 	if err != nil {
 		return RetryResult{}, err
@@ -304,8 +312,17 @@ func (e *Engine) RetryRun(ctx context.Context, runID string, p RetryParams) (Ret
 	if parent.TemplateID == "sdlc" || parent.TemplateID == "sdlc-headless" {
 		warnings = append(warnings, "retry starts a new run; plan/design artifacts are not copied from the parent run")
 	}
-	if err := e.RunUntilBlockOrDone(ctx, newID); err != nil {
-		return RetryResult{RunID: newID, Warnings: warnings}, err
-	}
 	return RetryResult{RunID: newID, Warnings: warnings}, nil
+}
+
+// RetryRun prepares a new run from a parent then drives until block or done.
+func (e *Engine) RetryRun(ctx context.Context, runID string, p RetryParams) (RetryResult, error) {
+	res, err := e.RetryPrepare(ctx, runID, p)
+	if err != nil {
+		return res, err
+	}
+	if err := e.RunUntilBlockOrDone(ctx, res.RunID); err != nil {
+		return res, err
+	}
+	return res, nil
 }

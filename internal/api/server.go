@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -40,6 +41,8 @@ type Server struct {
 	lookupRepo   func(owner, name string) (string, error)
 	fetchSpec    func(ctx context.Context, owner, name string, number int) (string, error)
 	enableRemote func(ctx context.Context) error
+	driveMu      sync.Mutex
+	driving      map[string]struct{}
 }
 
 func NewHandler(engine *pipeline.Engine, opts Options) http.Handler {
@@ -188,9 +191,16 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := s.engine.RunUntilBlockOrDone(r.Context(), runID); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
+	wait := parseWait(r.URL.Query())
+	if err := s.scheduleDrive(r.Context(), runID, wait); err != nil {
+		if errors.Is(err, ErrRunDriving) {
+			writeError(w, http.StatusConflict, err)
+			return
+		}
+		if wait {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 	s.writeRun(w, http.StatusCreated, runID)
 }
@@ -305,11 +315,30 @@ func (s *Server) resumeRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := s.engine.ResumeRun(r.Context(), id); err != nil {
+	if s.isDriving(id) {
+		writeError(w, http.StatusConflict, ErrRunDriving)
+		return
+	}
+	if err := s.engine.ResumePrepare(r.Context(), id); err != nil {
 		writeError(w, recoveryHTTPStatus(err), err)
 		return
 	}
-	s.writeRun(w, http.StatusOK, id)
+	wait := parseWait(r.URL.Query())
+	if err := s.scheduleDrive(r.Context(), id, wait); err != nil {
+		if errors.Is(err, ErrRunDriving) {
+			writeError(w, http.StatusConflict, err)
+			return
+		}
+		if wait {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+	}
+	status := http.StatusAccepted
+	if wait {
+		status = http.StatusOK
+	}
+	s.writeRun(w, status, id)
 }
 
 func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
@@ -326,10 +355,21 @@ func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&req) // empty body OK
 	}
-	res, err := s.engine.RetryRun(r.Context(), id, pipeline.RetryParams{Agent: req.Agent, Model: req.Model, Force: req.Force})
+	res, err := s.engine.RetryPrepare(r.Context(), id, pipeline.RetryParams{Agent: req.Agent, Model: req.Model, Force: req.Force})
 	if err != nil {
 		writeError(w, recoveryHTTPStatus(err), err)
 		return
+	}
+	wait := parseWait(r.URL.Query())
+	if err := s.scheduleDrive(r.Context(), res.RunID, wait); err != nil {
+		if errors.Is(err, ErrRunDriving) {
+			writeError(w, http.StatusConflict, err)
+			return
+		}
+		if wait {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 	run, _ := s.engine.Store.GetRun(res.RunID)
 	warnings := res.Warnings
@@ -388,6 +428,10 @@ func (s *Server) decideRun(w http.ResponseWriter, r *http.Request, approve bool)
 		return
 	}
 	if approve {
+		if s.isDriving(runID) {
+			writeError(w, http.StatusConflict, ErrRunDriving)
+			return
+		}
 		if req.Message == "" {
 			req.Message = "approved"
 		}
@@ -403,10 +447,23 @@ func (s *Server) decideRun(w http.ResponseWriter, r *http.Request, approve bool)
 		return
 	}
 	if approve {
-		if err := s.engine.RunUntilBlockOrDone(r.Context(), runID); err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
+		wait := parseWait(r.URL.Query())
+		if err := s.scheduleDrive(r.Context(), runID, wait); err != nil {
+			if errors.Is(err, ErrRunDriving) {
+				writeError(w, http.StatusConflict, err)
+				return
+			}
+			if wait {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
 		}
+		status := http.StatusAccepted
+		if wait {
+			status = http.StatusOK
+		}
+		s.writeRun(w, status, runID)
+		return
 	}
 	s.writeRun(w, http.StatusOK, runID)
 }
