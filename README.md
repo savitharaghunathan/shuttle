@@ -308,13 +308,25 @@ shuttle cancel <run-id>
 
 `shuttle serve` binds an unauthenticated HTTP API to `127.0.0.1` only (localhost). Open `http://127.0.0.1:8080/` for the embedded dashboard. Building the binary embeds the UI and requires **Node 22+** (`make build` / `make ui-build`).
 
-Dashboard create-run prefers an issue URL; an absolute `spec_path` is resolved on the server (not in the browser). Create, resume, and approve POSTs can take minutes — they block while the run progresses.
+Dashboard create-run prefers an issue URL; an absolute `spec_path` is resolved on the server (not in the browser).
+
+Create, resume, approve, and retry return promptly by default (async drive). Poll `GET /v1/runs/{id}` for progress, or pass `?wait=1` / `?wait=true` to block until the run hits a gate or terminal status. Without `wait`, resume and approve succeed with **202**; with `wait`, they return **200** after the drive finishes. Create/retry stay **201** (async returns immediately with the new run; `wait` returns after the drive).
+
+OpenAPI for `/v1` is at [`api/openapi.yaml`](api/openapi.yaml) and served at `http://127.0.0.1:8080/openapi.yaml` (`Content-Type: application/yaml`).
+
+Artifacts over HTTP (same names as `shuttle artifacts`):
+
+```bash
+curl -s http://127.0.0.1:8080/v1/runs/<run-id>/artifacts
+curl -s http://127.0.0.1:8080/v1/runs/<run-id>/artifacts/plan/summary
+```
 
 `POST /v1/runs` follows the same rules as `shuttle run`:
 
 - `template_id` is required. `"headless": true` swaps `pr-factory` / `sdlc` to their headless templates; already-headless ids are unchanged, and templates with no headless variant are rejected.
 - `pr-factory` and `sdlc` (and their headless variants) need exactly one of `spec_path` (absolute path) or `issue_url`.
-- `issue_url` fetches the issue body into the run spec, for any template; it is no longer just a label. The issue's repo must be imported at the directory `shuttle serve` runs in; the request `cwd` is ignored for issue runs. Any fetch failure, including an issue that doesn't exist, returns 502 with `gh`'s error.
+- `issue_url` fetches the issue body into the run spec, for any template; it is no longer just a label. The issue's repo must be imported at the directory `shuttle serve` runs in. Any fetch failure, including an issue that doesn't exist, returns 502 with `gh`'s error.
+- Non-empty `cwd` is rejected with **400** (`cwd is not supported`); runs always use the served repository working directory.
 
 Run JSON includes `outputs_mode` (`strict` or `bridge`) when the template declares stage outputs.
 
@@ -356,5 +368,5 @@ shuttle retry <run-id> --force          # retry a succeeded run (sharp edge)
 - Resume skips those checks and continues the same run state.
 - Retrying a succeeded run with `--force` can update the existing PR on that branch (it does not open a second PR).
 - See `Branch and PR lifecycle` for branch naming, idempotent PR-open behavior, and migration.
-- API resume/retry POSTs **block** for the full run; prefer the CLI for long recovery runs, or set a 30+ min client timeout.
+- API resume/retry/approve default to async (poll or `?wait=1`); the CLI still waits for the full drive.
 - Stale logs/artifacts for reset stages are archived under `<run-dir>/.recovery/` (not deleted; not auto-pruned).
