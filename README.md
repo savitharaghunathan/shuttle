@@ -93,10 +93,10 @@ shuttle run --issue https://github.com/org/repo/issues/42 --no-import   # force 
 ```
 
 - `--import` is an explicit act, like `shuttle import repo`: it bypasses `auto_import_owners`. `--import` and `--no-import` are mutually exclusive, and `--import` requires `--issue`.
-- Config-driven CLI clone needs both `auto_import: true` and the owner in `auto_import_owners`, while `shuttle serve` registering its own directory needs only `auto_import: true`. A cloned repo's `shuttle.yaml` defines commands Shuttle runs, so only allowlist owners you trust.
+- Config-driven CLI clone needs both `auto_import: true` and the owner in `auto_import_owners`. A cloned repo's `shuttle.yaml` defines commands Shuttle runs, so only allowlist owners you trust.
 - Clone credentials, in order: `GH_TOKEN`, `GITHUB_TOKEN`, `gh auth token`, anonymous. The token is sent only to `github.com` over HTTPS and is never logged or stored in the checkout.
 - Clones are atomic: a failed clone leaves nothing behind. If `~/.shuttle/repos/<owner>/<name>` exists but is not a git repo, import fails and does not touch it.
-- `shuttle serve` never clones. With `auto_import: true`, a create request for the issue of the served directory's own `origin` registers that directory automatically (and scaffolds `shuttle.yaml` into the served directory if absent; restart `shuttle serve` for a newly scaffolded `shuttle.yaml` to take effect). The `POST /v1/runs` body may send `"auto_import": false` to opt out, but cannot enable it.
+- `shuttle serve` never clones and never registers repos. Import repos with `shuttle import repo` before serving them. The `POST /v1/runs` body rejects `"auto_import": true` with 400; `"auto_import": false` is accepted and has no effect. Auto-import is still available to the CLI via `run --issue --import` (or `auto_import` in the config).
 
 ## Run modes
 
@@ -331,6 +331,8 @@ shuttle cancel <run-id>
 
 `shuttle serve` binds an unauthenticated HTTP API to `127.0.0.1` only (localhost). Open `http://127.0.0.1:8080/` for the embedded dashboard. Building the binary embeds the UI and requires **Node 22+** (`make build` / `make ui-build`).
 
+One `shuttle serve` serves every repo in the global registry (`$SHUTTLE_HOME`). Each repo keeps its own store and work root. Run creation names the target with `"repo": "owner/name"` (case-insensitive); when only one repo is registered the field can be omitted. Run ids work across repos, so `GET /v1/runs/{id}` needs no repo. `GET /v1/repos` lists each repo as `ready` or `error`. A repo whose path is missing, whose store fails to open, or that shares a store with another repo is shown as `error` and returns 503 on create; the other repos keep working. Repos added or removed with `shuttle import` take effect after restarting `shuttle serve`.
+
 Dashboard create-run prefers an issue URL; an absolute `spec_path` is resolved on the server (not in the browser).
 
 Create, resume, approve, and retry return promptly by default (async drive). Poll `GET /v1/runs/{id}` for progress, or pass `?wait=1` / `?wait=true` to block until the run hits a gate or terminal status. Without `wait`, resume and approve succeed with **202**; with `wait`, they return **200** after the drive finishes. Create/retry stay **201** (async returns immediately with the new run; `wait` returns after the drive).
@@ -348,8 +350,10 @@ curl -s http://127.0.0.1:8080/v1/runs/<run-id>/artifacts/plan/summary
 
 - `template_id` is required. `"headless": true` swaps `pr-factory` / `sdlc` to their headless templates; already-headless ids are unchanged, and templates with no headless variant are rejected.
 - `pr-factory` and `sdlc` (and their headless variants) need exactly one of `spec_path` (absolute path) or `issue_url`.
-- `issue_url` fetches the issue body into the run spec, for any template; it is no longer just a label. The issue's repo must be imported at the directory `shuttle serve` runs in. Any fetch failure, including an issue that doesn't exist, returns 502 with `gh`'s error. If the served directory is not registered yet and `auto_import: true` is set in `~/.shuttle/config.yaml`, its `origin` matching the issue's repo registers it on first create and scaffolds `shuttle.yaml` into the served directory if absent (restart `shuttle serve` for it to take effect).
-- Non-empty `cwd` is rejected with **400** (`cwd is not supported`); runs always use the served repository working directory.
+- `issue_url` fetches the issue body into the run spec, for any template; it is no longer just a label. The issue's repo must be registered (`shuttle import repo`). If it is not, the create returns 400 with an import hint. Any fetch failure, including an issue that doesn't exist, returns 502 with `gh`'s error.
+- With several repos served, `spec_path` runs need `"repo"`; otherwise it returns 400. An unknown `repo` returns 404.
+- Non-empty `cwd` is rejected with **400** (`cwd is not supported`); runs use the target repo's registered path.
+- A run id shorter than 8 characters returns 400. A prefix matching runs in more than one repo returns 409.
 
 Run JSON includes `outputs_mode` (`strict` or `bridge`) when the template declares stage outputs.
 

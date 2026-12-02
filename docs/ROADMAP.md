@@ -50,6 +50,23 @@ Localhost API trust and usability: create always binds the served repo (any non-
 
 Items are in priority order. Do not start a later item until the one above it has moved to Shipped (or been explicitly re-ranked).
 
+### Multi-repo serve
+**Goal:** One `shuttle serve` process serves every repo in the global registry. Run creation names the target repo with a `repo` field; run-scoped routes find the owning repo by run id.
+
+Capabilities in this item:
+- One engine and store per registered repo, built at startup. A repo that cannot load (missing path, store failure, shared store) is reported as errored on `GET /v1/repos` and does not stop the others.
+- `repo` on `POST /v1/runs`; issue runs use the issue's repo; unknown repo → 404; errored repo → 503.
+- Run lookup across repo stores: short ids → 400, ambiguous across repos → 409.
+- `GET /v1/runs` merges every ready repo (newest first, same filters), with a `repo` filter.
+- The API no longer auto-imports or registers the served directory. `auto_import: true` on a create is rejected with 400.
+- Ate client cached per repo and closed on shutdown.
+
+Spec: `docs/specs/2026-12-01-multi-repo-serve-design.md`. Plan: `docs/plans/2026-12-01-multi-repo-serve.md`.
+
+Not included: API clone-on-create (the next item this unblocks), registering repos while the server runs, and dashboard repo selection.
+
+Dogfood before moving to Shipped: serve two imported repos, create runs in each via `repo`, confirm `GET /v1/runs` merges them, and confirm a repo with a deleted path shows as errored.
+
 ### Full SDLC pipeline (parked)
 **Goal:** Ship the embedded `sdlc` template as a first-class product path: plan → design → implement → test → review → approve → ship.
 
@@ -70,8 +87,8 @@ Dogfood checklist before moving to Shipped: run gated SDLC in a real repo with s
 
 ## Future
 
-### Multi-repo serve
-Per-repo engine binding and long-lived registry on `shuttle serve` (beyond single served cwd). Deferred from API / CLI ergonomics. Also the prerequisite for API clone-on-create in zero-touch repo discovery.
+### API clone-on-create
+Let `POST /v1/runs` clone and register an unregistered issue repo, as `run --issue --import` does in the CLI. Unblocked by Multi-repo serve. Needs an allowlist decision for HTTP-triggered clones.
 
 ### Team / shared factory
 Multi-user registry, auth, and shared run history — beyond single-user local trust boundary.
