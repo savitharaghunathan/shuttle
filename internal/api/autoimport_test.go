@@ -138,3 +138,28 @@ func TestCreateRunMalformedGlobalConfigIs500ForIssueRuns(t *testing.T) {
 	// Non-issue creates never read the global config.
 	assertStatus(t, env.post("/v1/runs?wait=1", `{"template_id":"demo"}`), http.StatusCreated, "")
 }
+
+func TestCreateRunMalformedGlobalConfigIgnoredWhenRegistered(t *testing.T) {
+	env := newParityTestEnv(t, nil, stubIssueFetch)
+	reg, err := registry.Open(filepath.Join(os.Getenv("SHUTTLE_HOME"), "registry.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Upsert(registry.Repo{Owner: "acme", Name: "widget", URL: "https://github.com/acme/widget", Path: env.dir}); err != nil {
+		t.Fatal(err)
+	}
+	_ = reg.Close()
+	writeGlobalConfig(t, "auto_import: [\n")
+
+	resp := env.post("/v1/runs?wait=1", autoImportCreate)
+	assertStatus(t, resp, http.StatusCreated, `"issue_ref":"acme/widget#7"`)
+}
+
+func TestCreateRunMalformedGlobalConfigIgnoredWhenAutoImportFalse(t *testing.T) {
+	env := newParityTestEnv(t, nil, stubIssueFetch)
+	initServedRepo(t, env.dir, "https://github.com/acme/widget.git")
+	writeGlobalConfig(t, "auto_import: [\n")
+
+	resp := env.post("/v1/runs", `{"template_id":"sdlc","auto_import":false,"issue_url":"https://github.com/acme/widget/issues/7"}`)
+	assertStatus(t, resp, http.StatusBadRequest, "not imported")
+}

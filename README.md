@@ -91,10 +91,10 @@ shuttle run --issue https://github.com/org/repo/issues/42 --no-import   # force 
 ```
 
 - `--import` is an explicit act, like `shuttle import repo`: it bypasses `auto_import_owners`. `--import` and `--no-import` are mutually exclusive, and `--import` requires `--issue`.
-- Config-driven import needs both `auto_import: true` and the owner in `auto_import_owners`. A cloned repo's `shuttle.yaml` defines commands Shuttle runs, so only allowlist owners you trust.
+- Config-driven CLI clone needs both `auto_import: true` and the owner in `auto_import_owners`, while `shuttle serve` registering its own directory needs only `auto_import: true`. A cloned repo's `shuttle.yaml` defines commands Shuttle runs, so only allowlist owners you trust.
 - Clone credentials, in order: `GH_TOKEN`, `GITHUB_TOKEN`, `gh auth token`, anonymous. The token is sent only to `github.com` over HTTPS and is never logged or stored in the checkout.
 - Clones are atomic: a failed clone leaves nothing behind. If `~/.shuttle/repos/<owner>/<name>` exists but is not a git repo, import fails and does not touch it.
-- `shuttle serve` never clones. With `auto_import: true`, a create request for the issue of the served directory's own `origin` registers that directory automatically. The `POST /v1/runs` body may send `"auto_import": false` to opt out, but cannot enable it.
+- `shuttle serve` never clones. With `auto_import: true`, a create request for the issue of the served directory's own `origin` registers that directory automatically (and scaffolds `shuttle.yaml` into the served directory if absent; restart `shuttle serve` for a newly scaffolded `shuttle.yaml` to take effect). The `POST /v1/runs` body may send `"auto_import": false` to opt out, but cannot enable it.
 
 ## Run modes
 
@@ -346,7 +346,7 @@ curl -s http://127.0.0.1:8080/v1/runs/<run-id>/artifacts/plan/summary
 
 - `template_id` is required. `"headless": true` swaps `pr-factory` / `sdlc` to their headless templates; already-headless ids are unchanged, and templates with no headless variant are rejected.
 - `pr-factory` and `sdlc` (and their headless variants) need exactly one of `spec_path` (absolute path) or `issue_url`.
-- `issue_url` fetches the issue body into the run spec, for any template; it is no longer just a label. The issue's repo must be imported at the directory `shuttle serve` runs in. Any fetch failure, including an issue that doesn't exist, returns 502 with `gh`'s error. If the served directory is not registered yet and `auto_import: true` is set in `~/.shuttle/config.yaml`, its `origin` matching the issue's repo registers it on first create.
+- `issue_url` fetches the issue body into the run spec, for any template; it is no longer just a label. The issue's repo must be imported at the directory `shuttle serve` runs in. Any fetch failure, including an issue that doesn't exist, returns 502 with `gh`'s error. If the served directory is not registered yet and `auto_import: true` is set in `~/.shuttle/config.yaml`, its `origin` matching the issue's repo registers it on first create and scaffolds `shuttle.yaml` into the served directory if absent (restart `shuttle serve` for it to take effect).
 - Non-empty `cwd` is rejected with **400** (`cwd is not supported`); runs always use the served repository working directory.
 
 Run JSON includes `outputs_mode` (`strict` or `bridge`) when the template declares stage outputs.

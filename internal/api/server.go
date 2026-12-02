@@ -16,7 +16,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	shuttleapi "github.com/savitharaghunathan/shuttle/api"
-	"github.com/savitharaghunathan/shuttle/internal/config"
 	"github.com/savitharaghunathan/shuttle/internal/pipeline"
 	"github.com/savitharaghunathan/shuttle/internal/registry"
 	"github.com/savitharaghunathan/shuttle/internal/runinput"
@@ -171,12 +170,7 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request) {
 	defer closeLookup()
 	opts.LookupRepo = lookup
 	if req.IssueURL != "" {
-		global, err := config.LoadGlobal()
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		opts.AutoImport = s.registerServedHook(global, req.AutoImport)
+		opts.AutoImport = s.registerServedHook(req.AutoImport)
 	}
 	in, err := runinput.ResolveInput(r.Context(), req.IssueURL, opts)
 	if err != nil {

@@ -27,9 +27,16 @@ func openHomeRegistry() (*registry.Registry, error) {
 // enabled it registers the served directory, but only if that directory's
 // origin is the issue's owner/name. A request may pass auto_import:false to
 // opt out; it can never turn auto-import on over the global config.
-func (s *Server) registerServedHook(g config.Global, override *bool) func(ctx context.Context, owner, name string) (string, error) {
+func (s *Server) registerServedHook(override *bool) func(ctx context.Context, owner, name string) (string, error) {
 	return func(ctx context.Context, owner, name string) (string, error) {
-		if !g.AutoImport || (override != nil && !*override) {
+		if override != nil && !*override {
+			return "", &runinput.AutoImportSkippedError{}
+		}
+		g, err := config.LoadGlobal()
+		if err != nil {
+			return "", err
+		}
+		if !g.AutoImport {
 			return "", &runinput.AutoImportSkippedError{}
 		}
 
