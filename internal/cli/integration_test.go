@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/savitharaghunathan/shuttle/internal/registry"
+	"github.com/savitharaghunathan/shuttle/internal/repo"
 )
 
 func TestRunAndStatusEmbeddedTemplate(t *testing.T) {
@@ -713,6 +715,90 @@ ship:
 	ghLogOutput := readFile(t, ghLog)
 	if !strings.Contains(ghLogOutput, "issue view 42 -R acme/widget --json title,body") {
 		t.Fatalf("gh log %q missing issue view", ghLogOutput)
+	}
+}
+
+func TestE2EAutoImportRunWithFlag(t *testing.T) {
+	shuttleHome := t.TempDir()
+	t.Setenv("SHUTTLE_HOME", shuttleHome)
+	chdir(t, t.TempDir())
+
+	ghLog := filepath.Join(t.TempDir(), "gh.log")
+	fakeBin := filepath.Join(t.TempDir(), "fake-bin")
+	writeFakeGH(t, fakeBin, ghLog)
+	t.Setenv("GH_LOG", ghLog)
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	prevClone := autoImportCloneFn
+	prevSources := autoImportTokenSources
+	t.Cleanup(func() {
+		autoImportCloneFn = prevClone
+		autoImportTokenSources = prevSources
+	})
+	autoImportTokenSources = func() []repo.TokenSource { return nil }
+	cloneCalls := 0
+	autoImportCloneFn = func(_ context.Context, cloneURL, dest string) error {
+		cloneCalls++
+		initGitRepoWithOriginURL(t, dest, cloneURL)
+		cfg := sdlcStubConfig(`
+ship:
+  command: ["true"]
+`)
+		writeFile(t, filepath.Join(dest, "shuttle.yaml"), cfg)
+		return nil
+	}
+
+	var out, errOut bytes.Buffer
+	runCmd := NewRootCommand(&out, &errOut)
+	runCmd.SetArgs([]string{"run", "-t", "sdlc-headless", "--issue", "https://github.com/acme/widget/issues/42", "--import"})
+	if err := runCmd.Execute(); err != nil {
+		t.Fatalf("run --import failed: %v\nstderr: %s", err, errOut.String())
+	}
+
+	if cloneCalls != 1 {
+		t.Fatalf("expected 1 clone call, got %d", cloneCalls)
+	}
+	runOutput := out.String()
+	if !strings.Contains(runOutput, "status: succeeded") {
+		t.Fatalf("run output %q missing succeeded status", runOutput)
+	}
+	repoDir := filepath.Join(shuttleHome, "repos", "acme", "widget")
+	runID := parseRunID(t, runOutput)
+	spec := readFile(t, filepath.Join(repoDir, ".shuttle", "runs", runID, "artifacts", "spec"))
+	if !strings.Contains(spec, "# Stub Issue") || !strings.Contains(spec, "Stub issue body") {
+		t.Fatalf("spec artifact %q missing issue contents", spec)
+	}
+	if !strings.Contains(errOut.String(), "auto-import: registered acme/widget") {
+		t.Fatalf("stderr %q missing registration notice", errOut.String())
+	}
+}
+
+func TestE2EAutoImportNoImportOverridesConfig(t *testing.T) {
+	shuttleHome := t.TempDir()
+	t.Setenv("SHUTTLE_HOME", shuttleHome)
+	chdir(t, t.TempDir())
+	writeFile(t, filepath.Join(shuttleHome, "config.yaml"), "auto_import: true\nauto_import_owners: [acme]\n")
+
+	prevClone := autoImportCloneFn
+	t.Cleanup(func() { autoImportCloneFn = prevClone })
+	cloneCalls := 0
+	autoImportCloneFn = func(_ context.Context, _, _ string) error {
+		cloneCalls++
+		return nil
+	}
+
+	var out, errOut bytes.Buffer
+	runCmd := NewRootCommand(&out, &errOut)
+	runCmd.SetArgs([]string{"run", "-t", "sdlc-headless", "--issue", "https://github.com/acme/widget/issues/42", "--no-import"})
+	err := runCmd.Execute()
+	if err == nil {
+		t.Fatalf("expected error with --no-import, got nil (stdout: %s)", out.String())
+	}
+	if !strings.Contains(err.Error(), "not imported") {
+		t.Fatalf("expected not-imported error, got: %v", err)
+	}
+	if cloneCalls != 0 {
+		t.Fatalf("expected 0 clone calls, got %d", cloneCalls)
 	}
 }
 
