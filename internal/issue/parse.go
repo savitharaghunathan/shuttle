@@ -2,8 +2,14 @@ package issue
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
+)
+
+var (
+	validOwnerRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
+	validRepoRe  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 )
 
 // ParseIssueURL extracts owner, repo, and issue number from a GitHub issue URL.
@@ -16,6 +22,9 @@ func ParseIssueURL(raw string) (owner, repo string, number int, err error) {
 	path := strings.TrimPrefix(raw, prefix)
 	parts := strings.Split(path, "/")
 	if len(parts) != 4 || parts[2] != "issues" {
+		return "", "", 0, fmt.Errorf("unsupported issue url %q", raw)
+	}
+	if !validOwnerRe.MatchString(parts[0]) || !validRepoRe.MatchString(parts[1]) || parts[1] == "." || parts[1] == ".." {
 		return "", "", 0, fmt.Errorf("unsupported issue url %q", raw)
 	}
 	number, err = strconv.Atoi(parts[3])
