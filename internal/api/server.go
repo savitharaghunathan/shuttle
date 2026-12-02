@@ -16,7 +16,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	shuttleapi "github.com/savitharaghunathan/shuttle/api"
-	"github.com/savitharaghunathan/shuttle/internal/home"
 	"github.com/savitharaghunathan/shuttle/internal/pipeline"
 	"github.com/savitharaghunathan/shuttle/internal/registry"
 	"github.com/savitharaghunathan/shuttle/internal/runinput"
@@ -88,6 +87,9 @@ type createRunRequest struct {
 	IssueURL   string `json:"issue_url,omitempty"`
 	Headless   bool   `json:"headless,omitempty"`
 	Remote     bool   `json:"remote,omitempty"`
+	// AutoImport may be false to opt out of auto-import for this request. It
+	// cannot enable auto-import that the global config leaves off.
+	AutoImport *bool `json:"auto_import,omitempty"`
 }
 
 type decisionRequest struct {
@@ -167,6 +169,9 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request) {
 	lookup, closeLookup := s.servedRepoLookup()
 	defer closeLookup()
 	opts.LookupRepo = lookup
+	if req.IssueURL != "" {
+		opts.AutoImport = s.registerServedHook(req.AutoImport)
+	}
 	in, err := runinput.ResolveInput(r.Context(), req.IssueURL, opts)
 	if err != nil {
 		writeError(w, inputErrorStatus(err), err)
@@ -224,16 +229,13 @@ func (s *Server) servedRepoLookup() (func(owner, name string) (string, error), f
 	if base == nil {
 		base = func(owner, name string) (string, error) {
 			if reg == nil {
-				if err := os.MkdirAll(home.Dir(), 0o755); err != nil {
-					return "", err
-				}
-				opened, err := registry.Open(home.RegistryDB())
+				opened, err := openHomeRegistry()
 				if err != nil {
 					return "", err
 				}
 				reg = opened
 			}
-			entry, err := reg.Get(owner, name)
+			entry, err := reg.Lookup(owner, name)
 			if err != nil {
 				return "", err
 			}
@@ -286,6 +288,12 @@ func inputErrorStatus(err error) int {
 	var fetchErr *runinput.FetchError
 	if errors.As(err, &fetchErr) {
 		return http.StatusBadGateway
+	}
+	var importErr *runinput.ImportError
+	if errors.As(err, &importErr) {
+		// Only local registration can fail here; the API never clones. If
+		// multi-repo serve later clones from the API, map this to 502.
+		return http.StatusInternalServerError
 	}
 	return http.StatusBadRequest
 }

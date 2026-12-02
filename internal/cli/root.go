@@ -71,11 +71,17 @@ func newRunCommand(out, errOut io.Writer) *cobra.Command {
 	var model string
 	var headless bool
 	var remote bool
+	var importFlag bool
+	var noImportFlag bool
 
 	cmd := &cobra.Command{
 		Use:   "run",
 		Short: "Start a pipeline run",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if importFlag && issueURL == "" {
+				return errors.New("--import requires --issue")
+			}
+
 			resolvedTemplate, err := runinput.ResolveTemplate(templateID, headless, issueURL != "", specPath != "")
 			if err != nil {
 				return cliRunInputError(err)
@@ -86,7 +92,7 @@ func newRunCommand(out, errOut io.Writer) *cobra.Command {
 				return err
 			}
 
-			cwd, specContent, issueRef, err := resolveRunInput(cmd.Context(), issueURL)
+			cwd, specContent, issueRef, err := resolveRunInput(cmd.Context(), issueURL, autoImportFlags{Import: importFlag, NoImport: noImportFlag}, errOut)
 			if err != nil {
 				return err
 			}
@@ -135,11 +141,14 @@ func newRunCommand(out, errOut io.Writer) *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&templateID, "template", "t", "", "template id (pr-factory, pr-factory-headless, sdlc, sdlc-headless)")
 	cmd.Flags().StringVar(&specPath, "spec", "", "path to the task spec")
-	cmd.Flags().StringVar(&issueURL, "issue", "", "GitHub issue URL (requires imported repo)")
+	cmd.Flags().StringVar(&issueURL, "issue", "", "GitHub issue URL (repo must be imported, or enable auto-import)")
 	cmd.Flags().StringVar(&agent, "agent", "", "agent runtime for the implement stage (sdlc read-only stages use readonly_worker)")
 	cmd.Flags().StringVar(&model, "model", "", "model for every agent stage (sdlc: plan, design, implement, review)")
 	cmd.Flags().BoolVar(&headless, "headless", false, "skip manual gates for pr-factory/sdlc (selects headless template)")
 	cmd.Flags().BoolVar(&remote, "remote", false, "run agent stages on Agent Substrate (ate); requires ate: config; claude only")
+	cmd.Flags().BoolVar(&importFlag, "import", false, "clone and register the issue's repo if it is not imported (overrides config.yaml; bypasses auto_import_owners)")
+	cmd.Flags().BoolVar(&noImportFlag, "no-import", false, "never auto-import, even if config.yaml enables it")
+	cmd.MarkFlagsMutuallyExclusive("import", "no-import")
 	return cmd
 }
 
@@ -539,28 +548,36 @@ func cliRunInputError(err error) error {
 	}
 }
 
-func resolveRunInput(ctx context.Context, issueURL string) (cwd, specContent, issueRef string, err error) {
+func resolveRunInput(ctx context.Context, issueURL string, flags autoImportFlags, errOut io.Writer) (cwd, specContent, issueRef string, err error) {
 	var reg *registry.Registry
 	defer func() {
 		if reg != nil {
 			_ = reg.Close()
 		}
 	}()
+	getReg := func() (*registry.Registry, error) {
+		if reg == nil {
+			opened, err := openRegistry()
+			if err != nil {
+				return nil, err
+			}
+			reg = opened
+		}
+		return reg, nil
+	}
 	opts := runinput.Options{
 		LookupRepo: func(owner, name string) (string, error) {
-			if reg == nil {
-				opened, err := openRegistry()
-				if err != nil {
-					return "", err
-				}
-				reg = opened
+			r, err := getReg()
+			if err != nil {
+				return "", err
 			}
-			entry, err := reg.Get(owner, name)
+			entry, err := r.Lookup(owner, name)
 			if err != nil {
 				return "", err
 			}
 			return entry.Path, nil
 		},
+		AutoImport: newAutoImportHook(errOut, flags, getReg),
 	}
 	in, err := runinput.ResolveInput(ctx, issueURL, opts)
 	if err != nil {

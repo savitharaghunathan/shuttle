@@ -33,10 +33,16 @@ Deterministic feature branches per run (`shuttle/issue-N` for issues, `shuttle/r
 CLI `run` and `POST /v1/runs` share one create-run policy: headless template swap, spec-or-issue, issue body fetch into the run spec, served-repo check, and `outputs_mode` on run JSON. A dashboard can sit on the API without a second set of rules.
 
 ### Remote workers (Agent Substrate)
-Opt-in `--remote` runs agent stages on sticky Claude actors via ate gRPC Control API + HTTP task API. Local `test` / `open_pr` / gates stay local; no local CLI fallback. Requires a pre-provisioned ate cluster (`ate:` in config); kind+podman helpers under `deploy/ate/kind/` for local verify. See `docs/superpowers/specs/2026-11-17-ate-remote-workers-design.md`.
+Opt-in `--remote` runs agent stages on sticky Claude actors via ate gRPC Control API + HTTP task API. Local `test` / `open_pr` / gates stay local; no local CLI fallback. Requires a pre-provisioned ate cluster (`ate:` in config); kind+podman helpers under `deploy/ate/kind/` for local verify. Pinned to Substrate v1.0.1 with prebuilt GHCR images, and transient resume failures (HTTP 503 "still resuming", gRPC `RESOURCE_EXHAUSTED` / `ABORTED`) are retried within the stage deadline. See `docs/superpowers/specs/2026-11-17-ate-remote-workers-design.md` and `docs/superpowers/specs/2026-11-21-ate-v101-prebuilt-and-retries-design.md`.
 
 ### Local web dashboard
-Embedded Vite/React UI on `shuttle serve` at `http://127.0.0.1:8080/`: list/detail/logs, create (issue-URL primary; absolute `spec_path` is server-local), resume/retry/approve. Localhost-only and unauthenticated; Node 22+ required to build. Create/resume/approve POSTs can take minutes until **API / CLI ergonomics** ships async mutations.
+Embedded Vite/React UI on `shuttle serve` at `http://127.0.0.1:8080/`: list/detail/logs, create (issue-URL primary; absolute `spec_path` is server-local), resume/retry/approve. Localhost-only and unauthenticated; Node 22+ required to build. Mutations are async by default (see **API / CLI ergonomics**).
+
+### API / CLI ergonomics
+Localhost API trust and usability: create always binds the served repo (any non-empty request `cwd` → 400). Create / resume / approve / retry are non-blocking with a single-flight server-owned drive; poll `GET /v1/runs/{id}`, or pass `?wait=1` to block. `GET /v1/runs/{id}/artifacts` (list and get-by-name) is sandboxed like stage logs and shares a list helper with the CLI. OpenAPI for `/v1` is checked in and served at `GET /openapi.yaml`. Spec: `docs/superpowers/specs/2026-11-30-api-cli-ergonomics-design.md`. Not included: multi-repo serve, job resources, SSE, spec upload, dashboard artifact UI.
+
+### Zero-touch repo discovery
+`run --issue` can import a repo on first use. CLI: `--import` / `--no-import`, plus a global `$SHUTTLE_HOME/config.yaml` (`auto_import`, `auto_import_owners`); clones are atomic and authenticate with `GH_TOKEN` / `GITHUB_TOKEN` / `gh auth token`. `shuttle serve` registers its own directory when its `origin` matches the issue's repo (no clone); API requests can disable but never enable auto-import. Spec: `docs/superpowers/specs/2026-12-01-zero-touch-repo-discovery-design.md`. Not included: API clone-on-create (needs multi-repo serve), scanning for existing checkouts, non-GitHub hosts, SSH clone URLs.
 
 ---
 
@@ -44,25 +50,10 @@ Embedded Vite/React UI on `shuttle serve` at `http://127.0.0.1:8080/`: list/deta
 
 Items are in priority order. Do not start a later item until the one above it has moved to Shipped (or been explicitly re-ranked).
 
-### API / CLI ergonomics
-**Goal:** Close localhost API trust and usability gaps: reject foreign `cwd` on create, make create/resume/approve non-blocking by default (`?wait=1` escape hatch), expose artifacts over HTTP, and publish OpenAPI for `/v1`.
-
-Active build. Spec: `docs/superpowers/specs/2026-11-30-api-cli-ergonomics-design.md`.
-
-Capabilities to ship:
-
-- Create always binds the served repo cwd; any non-empty request `cwd` → 400.
-- Async create / resume / approve / retry with single-flight server-owned drive; poll `GET /v1/runs/{id}`; `wait=1` keeps blocking (resume/approve async success → 202).
-- `GET /v1/runs/{id}/artifacts` and get-by-name, sandboxed like stage logs; shared list helper with CLI.
-- Checked-in OpenAPI served at `GET /openapi.yaml` (registered before the SPA).
-- Dashboard uses normal mutation timeouts; smoke-test and API completion tests work with async default (`wait=1` / poll).
-
-Out of this item: multi-repo serve, job resources, SSE, spec upload, dashboard artifact UI.
-
 ### Full SDLC pipeline (parked)
 **Goal:** Ship the embedded `sdlc` template as a first-class product path: plan → design → implement → test → review → approve → ship.
 
-Implementation is on `main`. **Parked** — dogfood checklist deferred; not the active build while API / CLI ergonomics is in progress. Re-rank explicitly before treating this as Next again.
+Implementation is on `main`. **Parked** — dogfood checklist deferred; parked while other items ship. Re-rank explicitly before treating this as Next again.
 
 Capabilities ready:
 
@@ -75,17 +66,12 @@ Capabilities ready:
 
 Dogfood checklist before moving to Shipped: run gated SDLC in a real repo with scaffolded `ship.command`, inspect plan/design/implement artifacts, approve `approve_ship`, confirm PR open is idempotent, and optionally run `sdlc-headless` on a throwaway spec.
 
-### Zero-touch repo discovery
-**Goal:** `run --issue` can resolve and register a repo the first time, without a separate import step.
-
-Explicit import stays the default; auto-import is opt-in behavior for faster iteration.
-
 ---
 
 ## Future
 
 ### Multi-repo serve
-Per-repo engine binding and long-lived registry on `shuttle serve` (beyond single served cwd). Deferred from API / CLI ergonomics.
+Per-repo engine binding and long-lived registry on `shuttle serve` (beyond single served cwd). Deferred from API / CLI ergonomics. Also the prerequisite for API clone-on-create in zero-touch repo discovery.
 
 ### Team / shared factory
 Multi-user registry, auth, and shared run history — beyond single-user local trust boundary.

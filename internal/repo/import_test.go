@@ -81,6 +81,41 @@ func TestImportClonesWhenMissing(t *testing.T) {
 	}
 }
 
+func TestImportFailsWhenDestIsRegularFile(t *testing.T) {
+	shuttleHome := t.TempDir()
+	t.Setenv("SHUTTLE_HOME", shuttleHome)
+
+	dest := filepath.Join(shuttleHome, "repos", "org", "demo")
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dest, "keep-me")
+
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reg.Close()
+
+	cloneCalled := false
+	_, err = Import(context.Background(), "org/demo", reg, ImportOpts{
+		CloneFn: func(ctx context.Context, url, dest string) error {
+			cloneCalled = true
+			return nil
+		},
+	})
+	if err == nil {
+		t.Fatal("expected error when dest is a regular file")
+	}
+	if cloneCalled {
+		t.Fatal("clone must not run when dest is a regular file")
+	}
+	data, readErr := os.ReadFile(dest)
+	if readErr != nil || string(data) != "keep-me" {
+		t.Fatalf("dest file modified or removed: %q, %v", string(data), readErr)
+	}
+}
+
 func TestImportUsesSSHCloneURL(t *testing.T) {
 	shuttleHome := t.TempDir()
 	t.Setenv("SHUTTLE_HOME", shuttleHome)
