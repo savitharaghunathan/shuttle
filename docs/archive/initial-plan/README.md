@@ -1,6 +1,6 @@
 # docs/plan
 
-Canonical planning docs for **shuttle**, derived from root [`PLAN.md`](../../PLAN.md).
+Canonical planning docs for **shuttle**, derived from root `PLAN.md` *(never committed to this repo)*.
 
 | File | Role |
 |------|------|

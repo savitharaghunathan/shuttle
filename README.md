@@ -230,7 +230,7 @@ make ate-kind-smoke
 make ate-kind-clean
 ```
 
-Details: [`deploy/ate/README.md`](deploy/ate/README.md), [`deploy/ate/kind/README.md`](deploy/ate/kind/README.md), design [`docs/superpowers/specs/2026-11-17-ate-remote-workers-design.md`](docs/superpowers/specs/2026-11-17-ate-remote-workers-design.md).
+Details: [`deploy/ate/README.md`](deploy/ate/README.md), [`deploy/ate/kind/README.md`](deploy/ate/kind/README.md), design [`docs/specs/2026-11-17-ate-remote-workers-design.md`](docs/specs/2026-11-17-ate-remote-workers-design.md).
 
 ## Branch and PR lifecycle
 

@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go 1.26, go-git (Apache-2.0), cobra, chi, `yaml.v3`, SQLite registry (`modernc.org/sqlite`).
 
-**Spec:** [`docs/superpowers/specs/2026-12-01-zero-touch-repo-discovery-design.md`](../specs/2026-12-01-zero-touch-repo-discovery-design.md)
+**Spec:** [`docs/specs/2026-12-01-zero-touch-repo-discovery-design.md`](../specs/2026-12-01-zero-touch-repo-discovery-design.md)
 
 ## Global Constraints
 
@@ -2019,7 +2019,7 @@ In `docs/ROADMAP.md`:
 
 ```markdown
 ### Zero-touch repo discovery
-`run --issue` can import a repo on first use. CLI: `--import` / `--no-import`, plus a global `$SHUTTLE_HOME/config.yaml` (`auto_import`, `auto_import_owners`); clones are atomic and authenticate with `GH_TOKEN` / `GITHUB_TOKEN` / `gh auth token`. `shuttle serve` registers its own directory when its `origin` matches the issue's repo (no clone); API requests can disable but never enable auto-import. Spec: `docs/superpowers/specs/2026-12-01-zero-touch-repo-discovery-design.md`. Not included: API clone-on-create (needs multi-repo serve), scanning for existing checkouts, non-GitHub hosts, SSH clone URLs.
+`run --issue` can import a repo on first use. CLI: `--import` / `--no-import`, plus a global `$SHUTTLE_HOME/config.yaml` (`auto_import`, `auto_import_owners`); clones are atomic and authenticate with `GH_TOKEN` / `GITHUB_TOKEN` / `gh auth token`. `shuttle serve` registers its own directory when its `origin` matches the issue's repo (no clone); API requests can disable but never enable auto-import. Spec: `docs/specs/2026-12-01-zero-touch-repo-discovery-design.md`. Not included: API clone-on-create (needs multi-repo serve), scanning for existing checkouts, non-GitHub hosts, SSH clone URLs.
 ```
 
 3. In the parked SDLC entry replace `not the active build while zero-touch repo discovery is in progress` with `parked while other items ship`.

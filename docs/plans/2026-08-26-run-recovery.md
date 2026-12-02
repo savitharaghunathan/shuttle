@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go, `modernc.org/sqlite`, cobra, chi, go-git (Apache-2.0) for git preflight.
 
-**Spec:** [`docs/superpowers/specs/2026-08-26-run-recovery-design.md`](../specs/2026-08-26-run-recovery-design.md) (rev 3). **Depends on Plan 1** ([`2026-08-26-runs-view.md`](2026-08-26-runs-view.md)) being merged: uses `store.Run` metadata, `ResolveRunID`, `StartParams.IssueRef/ParentRunID`, and persisted resolved agent.
+**Spec:** [`docs/specs/2026-08-26-run-recovery-design.md`](../specs/2026-08-26-run-recovery-design.md) (rev 3). **Depends on Plan 1** ([`2026-08-26-runs-view.md`](2026-08-26-runs-view.md)) being merged: uses `store.Run` metadata, `ResolveRunID`, `StartParams.IssueRef/ParentRunID`, and persisted resolved agent.
 
 ## Global Constraints
 

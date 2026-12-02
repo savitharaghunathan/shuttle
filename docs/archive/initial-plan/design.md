@@ -4,7 +4,7 @@
 
 **Go module:** `github.com/savitharaghunathan/shuttle`
 
-**Implementation plan:** [docs/plan/2026-08-25-shuttle.md](docs/plan/2026-08-25-shuttle.md) · **Design copy:** [docs/plan/design.md](docs/plan/design.md)
+**Implementation plan:** [2026-08-25-shuttle.md](./2026-08-25-shuttle.md) · **Design copy:** [design.md](./design.md)
 
 ## MVP checklist
 

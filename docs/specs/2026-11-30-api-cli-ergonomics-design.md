@@ -1,6 +1,6 @@
 # API / CLI Ergonomics — Design
 
-**Status:** Approved for planning (2026-11-30, rev 3 — second design review). Builds on shipped API/CLI run parity and local web dashboard. Closes follow-ups deferred from `docs/superpowers/specs/2026-10-16-api-cli-run-parity-design.md`.
+**Status:** Approved for planning (2026-11-30, rev 3 — second design review). Builds on shipped API/CLI run parity and local web dashboard. Closes follow-ups deferred from `docs/specs/2026-10-16-api-cli-run-parity-design.md`.
 
 ## Amendments log
 

@@ -2,7 +2,7 @@
 
 Shuttle is a **local AI software factory**: register repos, run DAG pipelines with agent runtimes, record state in SQLite, and ship from GitHub issues to PRs.
 
-This document tracks **product capabilities**, not implementation tasks. Task breakdowns live in `docs/superpowers/plans/`; design specs in `docs/superpowers/specs/`.
+This document tracks **product capabilities**, not implementation tasks. Task breakdowns live in `docs/plans/`; design specs in `docs/specs/`.
 
 ---
 
@@ -33,16 +33,16 @@ Deterministic feature branches per run (`shuttle/issue-N` for issues, `shuttle/r
 CLI `run` and `POST /v1/runs` share one create-run policy: headless template swap, spec-or-issue, issue body fetch into the run spec, served-repo check, and `outputs_mode` on run JSON. A dashboard can sit on the API without a second set of rules.
 
 ### Remote workers (Agent Substrate)
-Opt-in `--remote` runs agent stages on sticky Claude actors via ate gRPC Control API + HTTP task API. Local `test` / `open_pr` / gates stay local; no local CLI fallback. Requires a pre-provisioned ate cluster (`ate:` in config); kind+podman helpers under `deploy/ate/kind/` for local verify. Pinned to Substrate v1.0.1 with prebuilt GHCR images, and transient resume failures (HTTP 503 "still resuming", gRPC `RESOURCE_EXHAUSTED` / `ABORTED`) are retried within the stage deadline. See `docs/superpowers/specs/2026-11-17-ate-remote-workers-design.md` and `docs/superpowers/specs/2026-11-21-ate-v101-prebuilt-and-retries-design.md`.
+Opt-in `--remote` runs agent stages on sticky Claude actors via ate gRPC Control API + HTTP task API. Local `test` / `open_pr` / gates stay local; no local CLI fallback. Requires a pre-provisioned ate cluster (`ate:` in config); kind+podman helpers under `deploy/ate/kind/` for local verify. Pinned to Substrate v1.0.1 with prebuilt GHCR images, and transient resume failures (HTTP 503 "still resuming", gRPC `RESOURCE_EXHAUSTED` / `ABORTED`) are retried within the stage deadline. See `docs/specs/2026-11-17-ate-remote-workers-design.md` and `docs/specs/2026-11-21-ate-v101-prebuilt-and-retries-design.md`.
 
 ### Local web dashboard
 Embedded Vite/React UI on `shuttle serve` at `http://127.0.0.1:8080/`: list/detail/logs, create (issue-URL primary; absolute `spec_path` is server-local), resume/retry/approve. Localhost-only and unauthenticated; Node 22+ required to build. Mutations are async by default (see **API / CLI ergonomics**).
 
 ### API / CLI ergonomics
-Localhost API trust and usability: create always binds the served repo (any non-empty request `cwd` → 400). Create / resume / approve / retry are non-blocking with a single-flight server-owned drive; poll `GET /v1/runs/{id}`, or pass `?wait=1` to block. `GET /v1/runs/{id}/artifacts` (list and get-by-name) is sandboxed like stage logs and shares a list helper with the CLI. OpenAPI for `/v1` is checked in and served at `GET /openapi.yaml`. Spec: `docs/superpowers/specs/2026-11-30-api-cli-ergonomics-design.md`. Not included: multi-repo serve, job resources, SSE, spec upload, dashboard artifact UI.
+Localhost API trust and usability: create always binds the served repo (any non-empty request `cwd` → 400). Create / resume / approve / retry are non-blocking with a single-flight server-owned drive; poll `GET /v1/runs/{id}`, or pass `?wait=1` to block. `GET /v1/runs/{id}/artifacts` (list and get-by-name) is sandboxed like stage logs and shares a list helper with the CLI. OpenAPI for `/v1` is checked in and served at `GET /openapi.yaml`. Spec: `docs/specs/2026-11-30-api-cli-ergonomics-design.md`. Not included: multi-repo serve, job resources, SSE, spec upload, dashboard artifact UI.
 
 ### Zero-touch repo discovery
-`run --issue` can import a repo on first use. CLI: `--import` / `--no-import`, plus a global `$SHUTTLE_HOME/config.yaml` (`auto_import`, `auto_import_owners`); clones are atomic and authenticate with `GH_TOKEN` / `GITHUB_TOKEN` / `gh auth token`. `shuttle serve` registers its own directory when its `origin` matches the issue's repo (no clone); API requests can disable but never enable auto-import. Spec: `docs/superpowers/specs/2026-12-01-zero-touch-repo-discovery-design.md`. Not included: API clone-on-create (needs multi-repo serve), scanning for existing checkouts, non-GitHub hosts, SSH clone URLs.
+`run --issue` can import a repo on first use. CLI: `--import` / `--no-import`, plus a global `$SHUTTLE_HOME/config.yaml` (`auto_import`, `auto_import_owners`); clones are atomic and authenticate with `GH_TOKEN` / `GITHUB_TOKEN` / `gh auth token`. `shuttle serve` registers its own directory when its `origin` matches the issue's repo (no clone); API requests can disable but never enable auto-import. Spec: `docs/specs/2026-12-01-zero-touch-repo-discovery-design.md`. Not included: API clone-on-create (needs multi-repo serve), scanning for existing checkouts, non-GitHub hosts, SSH clone URLs.
 
 ---
 
@@ -95,4 +95,4 @@ Share and overlay pipeline templates across repos (`pipelines/` today is local-o
 |--------|-------------|
 | Feature shipped on `main` | Move from **Next** → **Shipped** |
 | New product idea | Add under **Next** or **Future** as a capability, not a task |
-| Ready to build | Write spec in `docs/superpowers/specs/`, plan in `docs/superpowers/plans/` |
+| Ready to build | Write spec in `docs/specs/`, plan in `docs/plans/` |

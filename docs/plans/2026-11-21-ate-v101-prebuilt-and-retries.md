@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go 1.26, gRPC status codes, `net/http`/`httptest`, bash kind helpers, GHCR (`ghcr.io/agent-substrate/substrate`).
 
-**Spec:** [`docs/superpowers/specs/2026-11-21-ate-v101-prebuilt-and-retries-design.md`](../specs/2026-11-21-ate-v101-prebuilt-and-retries-design.md)
+**Spec:** [`docs/specs/2026-11-21-ate-v101-prebuilt-and-retries-design.md`](../specs/2026-11-21-ate-v101-prebuilt-and-retries-design.md)
 
 ## Global Constraints
 
@@ -652,7 +652,7 @@ Confirm each item is done:
 - [ ] **Step 3: Final commit of any remaining doc/spec edits** (if requested)
 
 ```bash
-git add docs/superpowers/specs/2026-11-21-ate-v101-prebuilt-and-retries-design.md docs/superpowers/plans/2026-11-21-ate-v101-prebuilt-and-retries.md
+git add docs/specs/2026-11-21-ate-v101-prebuilt-and-retries-design.md docs/plans/2026-11-21-ate-v101-prebuilt-and-retries.md
 git commit -m "$(cat <<'EOF'
 Document ate v1.0.1 prebuilt install and resume retries.
 

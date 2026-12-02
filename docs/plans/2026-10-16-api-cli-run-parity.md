@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go, chi, cobra, existing `issue` / `registry` / `home` / `pipeline` packages, httptest
 
-**Spec:** [`docs/superpowers/specs/2026-10-16-api-cli-run-parity-design.md`](../specs/2026-10-16-api-cli-run-parity-design.md) (rev 4)
+**Spec:** [`docs/specs/2026-10-16-api-cli-run-parity-design.md`](../specs/2026-10-16-api-cli-run-parity-design.md) (rev 4)
 
 Tasks 3–5 land on one branch: between Task 3 and Task 5 the smoke script's create body is rejected. Don't merge Task 3 alone.
 
