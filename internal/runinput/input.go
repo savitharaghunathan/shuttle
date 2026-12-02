@@ -71,6 +71,9 @@ func ResolveInput(ctx context.Context, issueURL string, opts Options) (Input, er
 			}
 			return Input{}, &ImportError{Owner: owner, Name: name, Err: err}
 		}
+		if path == "" {
+			return Input{}, &ImportError{Owner: owner, Name: name, Err: errors.New("auto-import returned empty path")}
+		}
 	}
 
 	fetch := opts.FetchSpec

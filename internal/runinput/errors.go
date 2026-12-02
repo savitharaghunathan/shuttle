@@ -54,8 +54,8 @@ func (e *ImportError) Error() string {
 	msg := fmt.Sprintf("auto-import %s/%s: %v", e.Owner, e.Name, e.Err)
 	if len(e.Tried) > 0 {
 		msg += " (credentials tried: " + strings.Join(e.Tried, ", ") + ")"
+		msg += fmt.Sprintf("; set GH_TOKEN or import it manually with: shuttle import repo https://github.com/%s/%s", e.Owner, e.Name)
 	}
-	msg += fmt.Sprintf("; import it manually with: shuttle import repo https://github.com/%s/%s", e.Owner, e.Name)
 	return msg
 }
 

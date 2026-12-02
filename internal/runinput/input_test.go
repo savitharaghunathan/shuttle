@@ -181,6 +181,23 @@ func TestResolveInputAutoImportFailureIsImportError(t *testing.T) {
 	if importErr.Owner != "acme" || importErr.Name != "widget" || !errors.Is(err, cause) {
 		t.Fatalf("ImportError = %+v", importErr)
 	}
+	if strings.Contains(err.Error(), "shuttle import repo") {
+		t.Fatalf("message %q must not suggest manual import when no clone was attempted", err.Error())
+	}
+}
+
+func TestResolveInputAutoImportEmptyPathIsImportError(t *testing.T) {
+	_, err := ResolveInput(context.Background(), issueURL, Options{
+		LookupRepo: notFoundLookup,
+		AutoImport: func(context.Context, string, string) (string, error) { return "", nil },
+	})
+	var importErr *ImportError
+	if !errors.As(err, &importErr) {
+		t.Fatalf("error = %v, want *ImportError", err)
+	}
+	if importErr.Owner != "acme" || importErr.Name != "widget" {
+		t.Fatalf("ImportError = %+v", importErr)
+	}
 }
 
 func TestResolveInputAutoImportKeepsExistingImportError(t *testing.T) {
@@ -194,7 +211,7 @@ func TestResolveInputAutoImportKeepsExistingImportError(t *testing.T) {
 		t.Fatalf("error = %v, want the hook's *ImportError unchanged", err)
 	}
 	msg := err.Error()
-	for _, frag := range []string{"auto-import acme/widget", "denied", "GH_TOKEN, anonymous", "shuttle import repo https://github.com/acme/widget"} {
+	for _, frag := range []string{"auto-import acme/widget", "denied", "GH_TOKEN, anonymous", "set GH_TOKEN", "shuttle import repo https://github.com/acme/widget"} {
 		if !strings.Contains(msg, frag) {
 			t.Fatalf("message %q missing %q", msg, frag)
 		}
