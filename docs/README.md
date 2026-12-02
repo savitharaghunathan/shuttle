@@ -6,6 +6,7 @@
 | [ROADMAP.md](ROADMAP.md) | What is shipped, what is next, and what is parked. Start here. |
 | [specs/](specs/) | Design specs. One per feature, dated by when it was written. |
 | [plans/](plans/) | Implementation plans. Each names the spec it implements. |
+| [guides/](guides/) | How-to guides for users: repos, configuration, runs, SDLC, branches and PRs, remote workers, HTTP API, development. The root README links here. |
 | [archive/initial-plan/](archive/initial-plan/) | The original MVP planning docs. Historical; not kept in sync. |
 
 Each plan links its spec in its header. The Features table below pairs them up.
