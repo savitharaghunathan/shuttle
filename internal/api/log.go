@@ -79,18 +79,17 @@ func tailBytesByLines(data []byte, n int) []byte {
 }
 
 func (s *Server) getStageLog(w http.ResponseWriter, r *http.Request) {
-	runID, err := s.engine.Store.ResolveRunID(chi.URLParam(r, "id"))
-	if err != nil {
-		writeError(w, httpStatusForError(err), err)
+	repo, runID, ok := s.runRepo(w, chi.URLParam(r, "id"))
+	if !ok {
 		return
 	}
 	stageID := chi.URLParam(r, "stage_id")
-	run, err := s.engine.Store.GetRun(runID)
+	run, err := repo.Store.GetRun(runID)
 	if err != nil {
 		writeError(w, httpStatusForError(err), err)
 		return
 	}
-	stages, err := s.engine.Store.GetStageRuns(runID)
+	stages, err := repo.Store.GetStageRuns(runID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return

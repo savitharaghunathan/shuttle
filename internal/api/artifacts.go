@@ -18,12 +18,11 @@ type artifactListItem struct {
 }
 
 func (s *Server) listArtifacts(w http.ResponseWriter, r *http.Request) {
-	runID, err := s.engine.Store.ResolveRunID(chi.URLParam(r, "id"))
-	if err != nil {
-		writeError(w, httpStatusForError(err), err)
+	repo, runID, ok := s.runRepo(w, chi.URLParam(r, "id"))
+	if !ok {
 		return
 	}
-	run, err := s.engine.Store.GetRun(runID)
+	run, err := repo.Store.GetRun(runID)
 	if err != nil {
 		writeError(w, httpStatusForError(err), err)
 		return
@@ -41,12 +40,11 @@ func (s *Server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getArtifact(w http.ResponseWriter, r *http.Request) {
-	runID, err := s.engine.Store.ResolveRunID(chi.URLParam(r, "id"))
-	if err != nil {
-		writeError(w, httpStatusForError(err), err)
+	repo, runID, ok := s.runRepo(w, chi.URLParam(r, "id"))
+	if !ok {
 		return
 	}
-	run, err := s.engine.Store.GetRun(runID)
+	run, err := repo.Store.GetRun(runID)
 	if err != nil {
 		writeError(w, httpStatusForError(err), err)
 		return

@@ -3,9 +3,12 @@ info:
   title: Shuttle API
   version: "1.0"
   description: |
-    Localhost HTTP API for shuttle serve. Runs execute against the repository
-    the server was started in. Create/resume/approve/retry are non-blocking by
-    default; pass wait=1 (or wait=true) to block until the drive settles.
+    Localhost HTTP API for shuttle serve. One server serves every repo in the
+    global registry ($SHUTTLE_HOME); create names the target repo with the
+    repo field, and run-scoped routes find the owning repo from the run id.
+    Create/resume/approve/retry are non-blocking by default; pass wait=1 (or
+    wait=true) to block until the drive settles. Registry changes need a
+    restart of shuttle serve.
 servers:
   - url: http://127.0.0.1:8080
 paths:
@@ -20,6 +23,17 @@ paths:
             application/yaml:
               schema:
                 type: string
+  /v1/repos:
+    get:
+      summary: List served repos and their load status
+      operationId: listRepos
+      responses:
+        "200":
+          description: Repos in the registry, sorted by owner/name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepoList"
   /v1/pipelines:
     get:
       summary: List known pipeline template IDs
@@ -64,16 +78,24 @@ paths:
           in: query
           description: Parent run id or prefix
           schema: { type: string }
+        - name: repo
+          in: query
+          description: Restrict to one repo (owner/name). Unknown repo is 404; an errored repo is 503. Without it, runs from every ready repo are merged, newest first, and trimmed to limit.
+          schema: { type: string }
       responses:
         "200":
-          description: Run summaries
+          description: Run summaries; each carries its repo
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: "#/components/schemas/RunSummary"
+        "404":
+          $ref: "#/components/responses/Error"
         "500":
+          $ref: "#/components/responses/Error"
+        "503":
           $ref: "#/components/responses/Error"
     post:
       summary: Create and start a run
@@ -103,8 +125,20 @@ paths:
                 $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/Error"
+        "404":
+          description: Unknown repo (repo field names a repo that is not registered)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "502":
           $ref: "#/components/responses/Error"
+        "503":
+          description: Repo is registered but failed to load at startup (see /v1/repos)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /v1/runs/{id}:
     get:
       summary: Get a run
@@ -320,7 +354,10 @@ components:
       name: id
       in: path
       required: true
-      description: Full run id or unique prefix
+      description: >
+        Full run id or unique prefix (at least 8 characters, else 400). The
+        owning repo is found across all served repos. A prefix that matches runs
+        in more than one store returns 409; no match returns 404.
       schema: { type: string }
     Wait:
       name: wait
@@ -364,9 +401,15 @@ components:
         spec_path:
           type: string
           description: Absolute path to a local spec file
+        repo:
+          type: string
+          description: >
+            owner/name of a registered repo (case-insensitive). Required when more
+            than one repo is served and the run is not an issue run; for an issue
+            run it must match the issue's repo if given.
         cwd:
           type: string
-          description: Rejected if non-empty; runs use the served repository
+          description: Rejected if non-empty; the target repo's registered path is used
         agent: { type: string }
         model: { type: string }
         issue_url: { type: string }
@@ -375,12 +418,9 @@ components:
         auto_import:
           type: boolean
           description: >
-            Set to false to opt out of auto-import for this request. A request
-            can never enable auto-import that $SHUTTLE_HOME/config.yaml leaves
-            off. When enabled, the server registers its served directory only
-            if that directory's origin matches the issue's repo; it never clones.
-            Registration scaffolds shuttle.yaml into the served directory if
-            absent; restart shuttle serve for it to take effect.
+            true is rejected with 400: the API never clones or registers repos.
+            false is accepted and has no effect. An issue for an unregistered
+            repo returns 400 with a hint to run shuttle import.
     RetryRequest:
       type: object
       properties:
@@ -417,6 +457,7 @@ components:
       type: object
       properties:
         id: { type: string }
+        repo: { type: string, description: "owner/name of the owning repo" }
         template_id: { type: string }
         status: { type: string }
         cwd: { type: string }
@@ -437,10 +478,25 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Stage"
+    RepoList:
+      type: object
+      required: [repos]
+      properties:
+        repos:
+          type: array
+          items:
+            type: object
+            required: [repo, path, status]
+            properties:
+              repo: { type: string, description: "owner/name" }
+              path: { type: string }
+              status: { type: string, enum: [ready, error] }
+              error: { type: string, description: "Load error when status is error" }
     RunSummary:
       type: object
       properties:
         id: { type: string }
+        repo: { type: string, description: "owner/name of the owning repo" }
         parent_run_id: { type: string }
         status: { type: string }
         agent: { type: string }

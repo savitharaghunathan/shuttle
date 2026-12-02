@@ -6,6 +6,8 @@ import (
 	"log"
 	"net/url"
 	"strings"
+
+	"github.com/savitharaghunathan/shuttle/internal/pipeline"
 )
 
 var ErrRunDriving = errors.New("run is already driving")
@@ -41,15 +43,16 @@ func (s *Server) isDriving(runID string) bool {
 	return ok
 }
 
-// scheduleDrive acquires the slot then waits or starts a goroutine.
-// On ErrRunDriving, returns that error without driving.
-func (s *Server) scheduleDrive(reqCtx context.Context, runID string, wait bool) error {
+// scheduleDrive acquires the slot then waits or starts a goroutine. eng is the
+// engine of the repo that owns runID. On ErrRunDriving, it returns that error
+// without driving.
+func (s *Server) scheduleDrive(reqCtx context.Context, eng *pipeline.Engine, runID string, wait bool) error {
 	if err := s.beginDrive(runID); err != nil {
 		return err
 	}
 	if wait {
 		defer s.endDrive(runID)
-		return s.engine.RunUntilBlockOrDone(reqCtx, runID)
+		return eng.RunUntilBlockOrDone(reqCtx, runID)
 	}
 	go func() {
 		defer s.endDrive(runID)
@@ -58,7 +61,7 @@ func (s *Server) scheduleDrive(reqCtx context.Context, runID string, wait bool) 
 				log.Printf("shuttle: drive panic run %s: %v", runID, rec)
 			}
 		}()
-		_ = s.engine.RunUntilBlockOrDone(context.Background(), runID)
+		_ = eng.RunUntilBlockOrDone(context.Background(), runID)
 	}()
 	return nil
 }

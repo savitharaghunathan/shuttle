@@ -18,7 +18,6 @@ import (
 	"github.com/savitharaghunathan/shuttle/internal/api"
 	"github.com/savitharaghunathan/shuttle/internal/config"
 	"github.com/savitharaghunathan/shuttle/internal/pipeline"
-	"github.com/savitharaghunathan/shuttle/internal/registry"
 	"github.com/savitharaghunathan/shuttle/internal/store"
 	"github.com/savitharaghunathan/shuttle/internal/worker"
 	"github.com/savitharaghunathan/shuttle/internal/worker/workertest"
@@ -42,6 +41,19 @@ func (w *blockingWorker) Execute(ctx context.Context, _ worker.Request) (worker.
 	case <-ctx.Done():
 		return worker.Result{Status: worker.StatusFailed}, ctx.Err()
 	}
+}
+
+// testRepos wraps one engine as the single loaded repo, acme/widget, so the
+// issue tests can target it by URL.
+func testRepos(eng *pipeline.Engine, dir string) []*api.RepoEngine {
+	return []*api.RepoEngine{{
+		Owner:  "acme",
+		Name:   "widget",
+		Path:   dir,
+		Config: eng.Cfg,
+		Engine: eng,
+		Store:  eng.Store,
+	}}
 }
 
 type recoveryTestEnv struct {
@@ -83,7 +95,7 @@ func newRecoveryTestEnv(t *testing.T, results map[string]worker.Result) *recover
 	return &recoveryTestEnv{
 		t:       t,
 		dir:     dir,
-		handler: api.NewHandler(eng, api.Options{CWD: dir, PipelineIDs: []string{"demo"}}),
+		handler: api.NewHandler(testRepos(eng, dir), api.Options{PipelineIDs: []string{"demo"}}),
 		store:   s,
 		reg:     reg,
 	}
@@ -161,8 +173,7 @@ func TestCreateRunAndGetStatus(t *testing.T) {
 		}, nil
 	}
 
-	handler := api.NewHandler(eng, api.Options{
-		CWD:         dir,
+	handler := api.NewHandler(testRepos(eng, dir), api.Options{
 		PipelineIDs: []string{"demo"},
 	})
 
@@ -273,8 +284,7 @@ func TestListRunsEndpoint(t *testing.T) {
 		}, nil
 	}
 
-	handler := api.NewHandler(eng, api.Options{
-		CWD:         dir,
+	handler := api.NewHandler(testRepos(eng, dir), api.Options{
 		PipelineIDs: []string{"demo"},
 	})
 
@@ -337,8 +347,7 @@ func TestResumeEndpoint(t *testing.T) {
 		}, nil
 	}
 
-	handler := api.NewHandler(eng, api.Options{
-		CWD:         dir,
+	handler := api.NewHandler(testRepos(eng, dir), api.Options{
 		PipelineIDs: []string{"demo"},
 	})
 
@@ -428,8 +437,7 @@ func TestRetryEndpointWarnings(t *testing.T) {
 		}, nil
 	}
 
-	handler := api.NewHandler(eng, api.Options{
-		CWD:         dir,
+	handler := api.NewHandler(testRepos(eng, dir), api.Options{
 		PipelineIDs: []string{"demo"},
 	})
 
@@ -662,12 +670,12 @@ func TestRecoveryEndpointAmbiguousPrefix(t *testing.T) {
 		}
 	}
 	resp := env.post("/v1/runs/a1b2c3d4/resume", "")
-	if resp.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d body=%s want 400 ambiguous prefix", resp.Code, resp.Body.String())
+	if resp.Code != http.StatusConflict {
+		t.Fatalf("status=%d body=%s want 409 ambiguous prefix", resp.Code, resp.Body.String())
 	}
 }
 
-func newParityTestEnv(t *testing.T, lookup func(string, string) (string, error), fetch func(context.Context, string, string, int) (string, error)) *recoveryTestEnv {
+func newParityTestEnv(t *testing.T, fetch func(context.Context, string, string, int) (string, error)) *recoveryTestEnv {
 	t.Helper()
 	t.Setenv("SHUTTLE_HOME", t.TempDir())
 	dir := t.TempDir()
@@ -700,10 +708,8 @@ func newParityTestEnv(t *testing.T, lookup func(string, string) (string, error),
 		dir:   dir,
 		store: s,
 		reg:   reg,
-		handler: api.NewHandler(eng, api.Options{
-			CWD:         dir,
+		handler: api.NewHandler(testRepos(eng, dir), api.Options{
 			PipelineIDs: []string{"demo"},
-			LookupRepo:  lookup,
 			FetchSpec:   fetch,
 		}),
 	}
@@ -743,24 +749,24 @@ func assertStatus(t *testing.T, resp *httptest.ResponseRecorder, want int, bodyC
 }
 
 func TestCreateRunRequiresSpecOrIssueForSDLC(t *testing.T) {
-	env := newParityTestEnv(t, nil, nil)
+	env := newParityTestEnv(t, nil)
 	assertStatus(t, env.post("/v1/runs", `{"template_id":"sdlc"}`), http.StatusBadRequest, "spec_path or issue_url is required for sdlc")
 }
 
 func TestCreateRunRejectsSpecAndIssueTogether(t *testing.T) {
-	env := newParityTestEnv(t, nil, nil)
+	env := newParityTestEnv(t, nil)
 	spec := writeSpecFile(t, env.dir)
 	body := `{"template_id":"sdlc","spec_path":"` + spec + `","issue_url":"https://github.com/acme/widget/issues/1"}`
 	assertStatus(t, env.post("/v1/runs", body), http.StatusBadRequest, "not both")
 }
 
 func TestCreateRunRejectsRelativeSpecPath(t *testing.T) {
-	env := newParityTestEnv(t, nil, nil)
+	env := newParityTestEnv(t, nil)
 	assertStatus(t, env.post("/v1/runs", `{"template_id":"sdlc","spec_path":"specs/x.md"}`), http.StatusBadRequest, "absolute")
 }
 
 func TestCreateRunHeadlessSwapsSDLC(t *testing.T) {
-	env := newParityTestEnv(t, nil, nil)
+	env := newParityTestEnv(t, nil)
 	spec := writeSpecFile(t, env.dir)
 	resp := env.post("/v1/runs?wait=1", `{"template_id":"sdlc","headless":true,"spec_path":"`+spec+`"}`)
 	assertStatus(t, resp, http.StatusCreated, "")
@@ -770,7 +776,7 @@ func TestCreateRunHeadlessSwapsSDLC(t *testing.T) {
 }
 
 func TestCreateRunHeadlessAlreadyHeadlessIsNoop(t *testing.T) {
-	env := newParityTestEnv(t, nil, nil)
+	env := newParityTestEnv(t, nil)
 	spec := writeSpecFile(t, env.dir)
 	resp := env.post("/v1/runs?wait=1", `{"template_id":"sdlc-headless","headless":true,"spec_path":"`+spec+`"}`)
 	assertStatus(t, resp, http.StatusCreated, "")
@@ -780,17 +786,12 @@ func TestCreateRunHeadlessAlreadyHeadlessIsNoop(t *testing.T) {
 }
 
 func TestCreateRunHeadlessUnsupportedTemplate(t *testing.T) {
-	env := newParityTestEnv(t, nil, nil)
+	env := newParityTestEnv(t, nil)
 	assertStatus(t, env.post("/v1/runs", `{"template_id":"demo","headless":true}`), http.StatusBadRequest, "headless is not supported for template demo")
 }
 
 func TestCreateRunIssueURLFetchesSpecContent(t *testing.T) {
-	var servedDir string
-	env := newParityTestEnv(t,
-		func(string, string) (string, error) { return servedDir, nil },
-		func(context.Context, string, string, int) (string, error) { return "# Stub Issue\n\nbody\n", nil },
-	)
-	servedDir = env.dir
+	env := newParityTestEnv(t, func(context.Context, string, string, int) (string, error) { return "# Stub Issue\n\nbody\n", nil })
 
 	resp := env.post("/v1/runs?wait=1", `{"template_id":"sdlc","issue_url":"https://github.com/acme/widget/issues/42"}`)
 	assertStatus(t, resp, http.StatusCreated, "")
@@ -808,34 +809,22 @@ func TestCreateRunIssueURLFetchesSpecContent(t *testing.T) {
 }
 
 func TestCreateRunIssueForOtherRepoIs400(t *testing.T) {
-	other := t.TempDir()
 	fetched := false
-	env := newParityTestEnv(t,
-		func(string, string) (string, error) { return other, nil },
-		func(context.Context, string, string, int) (string, error) {
-			fetched = true
-			return "", errors.New("must not fetch")
-		},
-	)
-	resp := env.post("/v1/runs", `{"template_id":"sdlc","issue_url":"https://github.com/acme/widget/issues/42"}`)
-	assertStatus(t, resp, http.StatusBadRequest, "this server serves")
+	env := newParityTestEnv(t, func(context.Context, string, string, int) (string, error) {
+		fetched = true
+		return "", errors.New("must not fetch")
+	})
+	resp := env.post("/v1/runs", `{"template_id":"sdlc","issue_url":"https://github.com/acme/other/issues/42"}`)
+	assertStatus(t, resp, http.StatusBadRequest, "not imported")
 	if fetched {
 		t.Fatal("issue fetched for a repo this server does not serve")
 	}
 }
 
-func TestCreateRunIssueUsesHomeRegistry(t *testing.T) {
-	env := newParityTestEnv(t, nil, func(context.Context, string, string, int) (string, error) {
-		return "# From registry\n", nil
+func TestCreateRunIssueMatchesLoadedRepo(t *testing.T) {
+	env := newParityTestEnv(t, func(context.Context, string, string, int) (string, error) {
+		return "# Loaded repo\n", nil
 	})
-	reg, err := registry.Open(filepath.Join(os.Getenv("SHUTTLE_HOME"), "registry.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := reg.Upsert(registry.Repo{Owner: "acme", Name: "widget", URL: "https://github.com/acme/widget", Path: env.dir}); err != nil {
-		t.Fatal(err)
-	}
-	_ = reg.Close()
 
 	resp := env.post("/v1/runs?wait=1", `{"template_id":"sdlc","issue_url":"https://github.com/acme/widget/issues/7"}`)
 	assertStatus(t, resp, http.StatusCreated, `"issue_ref":"acme/widget#7"`)
@@ -845,33 +834,28 @@ func TestCreateRunIssueUsesHomeRegistry(t *testing.T) {
 }
 
 func TestCreateRunIssueFetchFailureIs502(t *testing.T) {
-	var servedDir string
-	env := newParityTestEnv(t,
-		func(string, string) (string, error) { return servedDir, nil },
-		func(context.Context, string, string, int) (string, error) { return "", errors.New("gh: not logged in") },
-	)
-	servedDir = env.dir
+	env := newParityTestEnv(t, func(context.Context, string, string, int) (string, error) { return "", errors.New("gh: not logged in") })
 	resp := env.post("/v1/runs", `{"template_id":"sdlc","issue_url":"https://github.com/acme/widget/issues/42"}`)
 	assertStatus(t, resp, http.StatusBadGateway, "fetch issue")
 }
 
 func TestCreateRunMalformedIssueURLIs400(t *testing.T) {
-	env := newParityTestEnv(t, func(string, string) (string, error) { return "", nil }, nil)
+	env := newParityTestEnv(t, nil)
 	assertStatus(t, env.post("/v1/runs", `{"template_id":"sdlc","issue_url":"not-a-url"}`), http.StatusBadRequest, "unsupported issue url")
 }
 
 func TestCreateRunUnknownTemplateIs400(t *testing.T) {
-	env := newParityTestEnv(t, nil, nil)
+	env := newParityTestEnv(t, nil)
 	assertStatus(t, env.post("/v1/runs", `{"template_id":"unknown"}`), http.StatusBadRequest, "not found")
 }
 
 func TestCreateRunDemoStillWorksWithoutSpec(t *testing.T) {
-	env := newParityTestEnv(t, nil, nil)
+	env := newParityTestEnv(t, nil)
 	assertStatus(t, env.post("/v1/runs?wait=1", `{"template_id":"demo"}`), http.StatusCreated, "")
 }
 
 func TestCreateRunRejectsNonEmptyCWD(t *testing.T) {
-	env := newParityTestEnv(t, nil, nil)
+	env := newParityTestEnv(t, nil)
 	resp := env.post("/v1/runs", `{"template_id":"demo","cwd":"/tmp/other"}`)
 	if resp.Code != http.StatusBadRequest {
 		t.Fatalf("status=%d body=%s want 400", resp.Code, resp.Body.String())
@@ -883,7 +867,7 @@ func TestCreateRunRejectsNonEmptyCWD(t *testing.T) {
 }
 
 func TestCreateRunOmitsCWDUsesServed(t *testing.T) {
-	env := newParityTestEnv(t, nil, nil)
+	env := newParityTestEnv(t, nil)
 	resp := env.post("/v1/runs?wait=1", `{"template_id":"demo"}`)
 	if resp.Code != http.StatusCreated {
 		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
@@ -915,7 +899,7 @@ func TestRunJSONIncludesOutputsMode(t *testing.T) {
 	eng.TemplateLoader = func(id string) (*pipeline.Pipeline, error) {
 		return &pipeline.Pipeline{ID: id, Stages: []pipeline.Stage{{ID: "plan", Outputs: []string{"summary"}}}}, nil
 	}
-	handler := api.NewHandler(eng, api.Options{CWD: dir})
+	handler := api.NewHandler(testRepos(eng, dir), api.Options{})
 	env := &recoveryTestEnv{t: t, dir: dir, handler: handler, store: s, reg: reg}
 
 	spec := writeSpecFile(t, dir)
@@ -1225,7 +1209,7 @@ func TestCreateRunAsyncReturnsBeforeCompletion(t *testing.T) {
 	eng.TemplateLoader = func(id string) (*pipeline.Pipeline, error) {
 		return &pipeline.Pipeline{ID: id, Stages: []pipeline.Stage{{ID: "build"}}}, nil
 	}
-	handler := api.NewHandler(eng, api.Options{CWD: dir, PipelineIDs: []string{"demo"}})
+	handler := api.NewHandler(testRepos(eng, dir), api.Options{PipelineIDs: []string{"demo"}})
 	env := &recoveryTestEnv{t: t, dir: dir, handler: handler, store: s, reg: reg}
 
 	done := make(chan *httptest.ResponseRecorder, 1)
@@ -1294,7 +1278,7 @@ func TestResumeApproveAsyncStatusCodes(t *testing.T) {
 			},
 		}, nil
 	}
-	handler := api.NewHandler(eng, api.Options{CWD: dir, PipelineIDs: []string{"demo"}})
+	handler := api.NewHandler(testRepos(eng, dir), api.Options{PipelineIDs: []string{"demo"}})
 	env := &recoveryTestEnv{t: t, dir: dir, handler: handler, store: s, reg: reg}
 
 	id, status := env.createRun(`{"template_id":"demo"}`)
@@ -1357,7 +1341,7 @@ func TestDriveSingleFlightConflict(t *testing.T) {
 	eng.TemplateLoader = func(id string) (*pipeline.Pipeline, error) {
 		return &pipeline.Pipeline{ID: id, Stages: []pipeline.Stage{{ID: "build"}}}, nil
 	}
-	handler := api.NewHandler(eng, api.Options{CWD: dir, PipelineIDs: []string{"demo"}})
+	handler := api.NewHandler(testRepos(eng, dir), api.Options{PipelineIDs: []string{"demo"}})
 	env := &recoveryTestEnv{t: t, dir: dir, handler: handler, store: s, reg: reg}
 
 	done := make(chan *httptest.ResponseRecorder, 1)
@@ -1421,7 +1405,7 @@ func TestRetryAsyncReturns201BeforeCompletion(t *testing.T) {
 	eng.TemplateLoader = func(id string) (*pipeline.Pipeline, error) {
 		return &pipeline.Pipeline{ID: id, Stages: []pipeline.Stage{{ID: "build"}}}, nil
 	}
-	handler := api.NewHandler(eng, api.Options{CWD: dir, PipelineIDs: []string{"demo"}})
+	handler := api.NewHandler(testRepos(eng, dir), api.Options{PipelineIDs: []string{"demo"}})
 	env := &recoveryTestEnv{t: t, dir: dir, handler: handler, store: s, reg: reg}
 
 	parentID, status := env.createRun(`{"template_id":"demo","spec_path":"` + writeSpecFile(t, dir) + `"}`)
