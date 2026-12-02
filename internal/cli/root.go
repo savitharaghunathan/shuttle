@@ -6,14 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/savitharaghunathan/shuttle/internal/api"
 	"github.com/savitharaghunathan/shuttle/internal/ate"
 	"github.com/savitharaghunathan/shuttle/internal/config"
 	"github.com/savitharaghunathan/shuttle/internal/issue"
@@ -361,40 +359,6 @@ func newWorkersCommand(out io.Writer) *cobra.Command {
 			reg := worker.NewRegistry(cfg)
 			for _, name := range reg.Names() {
 				fmt.Fprintln(out, name)
-			}
-			return nil
-		},
-	}
-}
-
-func newServeCommand(out io.Writer) *cobra.Command {
-	return &cobra.Command{
-		Use:   "serve",
-		Short: "Start the Shuttle server",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			app, err := openApp()
-			if err != nil {
-				return err
-			}
-			defer app.close()
-
-			cwd, err := os.Getwd()
-			if err != nil {
-				return err
-			}
-			srv := &http.Server{
-				Addr: "127.0.0.1:8080",
-				Handler: api.NewHandler(app.engine, api.Options{
-					CWD:         cwd,
-					PipelineIDs: templates.IDs(),
-					EnableRemote: func(ctx context.Context) error {
-						return app.enableRemote(ctx, cwd)
-					},
-				}),
-			}
-			fmt.Fprintln(out, "serving on http://127.0.0.1:8080")
-			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				return err
 			}
 			return nil
 		},

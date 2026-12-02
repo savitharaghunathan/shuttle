@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,47 +16,39 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	shuttleapi "github.com/savitharaghunathan/shuttle/api"
+	"github.com/savitharaghunathan/shuttle/internal/issue"
 	"github.com/savitharaghunathan/shuttle/internal/pipeline"
-	"github.com/savitharaghunathan/shuttle/internal/registry"
 	"github.com/savitharaghunathan/shuttle/internal/runinput"
 	"github.com/savitharaghunathan/shuttle/internal/store"
 	"github.com/savitharaghunathan/shuttle/internal/ui"
 )
 
 type Options struct {
-	CWD         string
 	PipelineIDs []string
-	// LookupRepo and FetchSpec override the home registry and gh issue fetch.
-	// Leave nil in production.
-	LookupRepo func(owner, name string) (string, error)
-	FetchSpec  func(ctx context.Context, owner, name string, number int) (string, error)
-	// EnableRemote prepares the engine registry for ate-backed agent stages.
-	EnableRemote func(ctx context.Context) error
+	// FetchSpec overrides the gh issue fetch. Leave nil in production.
+	FetchSpec func(ctx context.Context, owner, name string, number int) (string, error)
 }
 
 type Server struct {
-	engine       *pipeline.Engine
-	cwd          string
-	pipelineIDs  []string
-	lookupRepo   func(owner, name string) (string, error)
-	fetchSpec    func(ctx context.Context, owner, name string, number int) (string, error)
-	enableRemote func(ctx context.Context) error
-	driveMu      sync.Mutex
-	driving      map[string]struct{}
+	repos       *repoSet
+	pipelineIDs []string
+	fetchSpec   func(ctx context.Context, owner, name string, number int) (string, error)
+	driveMu     sync.Mutex
+	driving     map[string]struct{}
 }
 
-func NewHandler(engine *pipeline.Engine, opts Options) http.Handler {
+// NewHandler serves every repo in repos. Errored repos stay in the set so
+// they can be reported, and creates for them return 503.
+func NewHandler(repos []*RepoEngine, opts Options) http.Handler {
 	s := &Server{
-		engine:       engine,
-		cwd:          opts.CWD,
-		pipelineIDs:  append([]string(nil), opts.PipelineIDs...),
-		lookupRepo:   opts.LookupRepo,
-		fetchSpec:    opts.FetchSpec,
-		enableRemote: opts.EnableRemote,
+		repos:       newRepoSet(repos),
+		pipelineIDs: append([]string(nil), opts.PipelineIDs...),
+		fetchSpec:   opts.FetchSpec,
 	}
 
 	r := chi.NewRouter()
 	// Note: register the list route before the parameterized {id} route.
+	r.Get("/v1/repos", s.listRepos)
 	r.Get("/v1/runs", s.listRuns)
 	r.Post("/v1/runs", s.createRun)
 	r.Get("/v1/runs/{id}", s.getRun)
@@ -80,6 +72,7 @@ func NewHandler(engine *pipeline.Engine, opts Options) http.Handler {
 
 type createRunRequest struct {
 	TemplateID string `json:"template_id"`
+	Repo       string `json:"repo,omitempty"`
 	SpecPath   string `json:"spec_path,omitempty"`
 	CWD        string `json:"cwd,omitempty"`
 	Agent      string `json:"agent,omitempty"`
@@ -87,8 +80,8 @@ type createRunRequest struct {
 	IssueURL   string `json:"issue_url,omitempty"`
 	Headless   bool   `json:"headless,omitempty"`
 	Remote     bool   `json:"remote,omitempty"`
-	// AutoImport may be false to opt out of auto-import for this request. It
-	// cannot enable auto-import that the global config leaves off.
+	// AutoImport: true is rejected, because the API never clones or registers
+	// repos. false is accepted and has no effect.
 	AutoImport *bool `json:"auto_import,omitempty"`
 }
 
@@ -99,6 +92,7 @@ type decisionRequest struct {
 
 type runResponse struct {
 	ID           string          `json:"id"`
+	Repo         string          `json:"repo"`
 	TemplateID   string          `json:"template_id"`
 	Status       string          `json:"status"`
 	CWD          string          `json:"cwd"`
@@ -132,6 +126,36 @@ type retryRequest struct {
 	Force bool   `json:"force,omitempty"`
 }
 
+// repoNotRegisteredError is returned when a request names a repo that is not
+// in the registry the server loaded.
+type repoNotRegisteredError struct{ ID string }
+
+func (e *repoNotRegisteredError) Error() string { return "repo not registered: " + e.ID }
+
+// repoUnavailableError is returned when a repo is registered but failed to
+// load at startup.
+type repoUnavailableError struct {
+	ID  string
+	Err error
+}
+
+func (e *repoUnavailableError) Error() string {
+	return fmt.Sprintf("repo %s is unavailable: %v", e.ID, e.Err)
+}
+
+func (e *repoUnavailableError) Unwrap() error { return e.Err }
+
+// runRepo resolves a run id to its owning repo. On failure it writes the error
+// response and returns false.
+func (s *Server) runRepo(w http.ResponseWriter, raw string) (*RepoEngine, string, bool) {
+	repo, id, err := s.repos.resolveRun(raw)
+	if err != nil {
+		writeError(w, httpStatusForError(err), err)
+		return nil, "", false
+	}
+	return repo, id, true
+}
+
 func (s *Server) createRun(w http.ResponseWriter, r *http.Request) {
 	var req createRunRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -146,6 +170,10 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("cwd is not supported; runs use the served repository"))
 		return
 	}
+	if req.AutoImport != nil && *req.AutoImport {
+		writeError(w, http.StatusBadRequest, errors.New("auto_import is not supported by shuttle serve"))
+		return
+	}
 	if req.SpecPath != "" && !filepath.IsAbs(req.SpecPath) {
 		writeError(w, http.StatusBadRequest, errors.New("spec_path must be an absolute path"))
 		return
@@ -155,22 +183,33 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if s.engine.TemplateLoader == nil {
+
+	repo, err := s.targetRepo(req)
+	if err != nil {
+		writeError(w, inputErrorStatus(err), err)
+		return
+	}
+	if repo.LoadErr != nil {
+		writeError(w, http.StatusServiceUnavailable, &repoUnavailableError{ID: repo.ID(), Err: repo.LoadErr})
+		return
+	}
+	eng := repo.Engine
+	if eng.TemplateLoader == nil {
 		writeError(w, http.StatusInternalServerError, errors.New("template loader is not configured"))
 		return
 	}
-	pl, err := s.engine.TemplateLoader(templateID)
+	pl, err := eng.TemplateLoader(templateID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
 
-	opts := runinput.Options{FallbackCWD: s.cwd, FetchSpec: s.fetchSpec}
-	lookup, closeLookup := s.servedRepoLookup()
-	defer closeLookup()
-	opts.LookupRepo = lookup
-	if req.IssueURL != "" {
-		opts.AutoImport = s.registerServedHook(req.AutoImport)
+	opts := runinput.Options{
+		FallbackCWD: repo.Path,
+		FetchSpec:   s.fetchSpec,
+		LookupRepo: func(owner, name string) (string, error) {
+			return issueRepoPath(req.Repo, repo, owner, name)
+		},
 	}
 	in, err := runinput.ResolveInput(r.Context(), req.IssueURL, opts)
 	if err != nil {
@@ -179,17 +218,17 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Remote {
-		if s.enableRemote == nil {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("remote mode is not configured on this server"))
+		if err := repo.validateRemote(); err != nil {
+			writeError(w, http.StatusBadRequest, err)
 			return
 		}
-		if err := s.enableRemote(r.Context()); err != nil {
+		if err := repo.ensureRemote(r.Context()); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 	}
 
-	runID, err := s.engine.StartRun(r.Context(), pipeline.StartParams{
+	runID, err := eng.StartRun(r.Context(), pipeline.StartParams{
 		TemplateID:  templateID,
 		Pipeline:    pl,
 		CWD:         in.CWD,
@@ -205,7 +244,7 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wait := parseWait(r.URL.Query())
-	if err := s.scheduleDrive(r.Context(), runID, wait); err != nil {
+	if err := s.scheduleDrive(r.Context(), eng, runID, wait); err != nil {
 		if errors.Is(err, ErrRunDriving) {
 			writeError(w, http.StatusConflict, err)
 			return
@@ -215,119 +254,116 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.writeRun(w, http.StatusCreated, runID)
+	s.writeRun(w, http.StatusCreated, repo, runID)
 }
 
-// servedRepoLookup returns a repo lookup for one request that only accepts the
-// repo this server was started in: the engine's config, DB, and work root all
-// belong to that repo. It runs before the issue fetch, so a mismatch never
-// calls gh. The home registry is opened on first use and closed by the
-// returned func.
-func (s *Server) servedRepoLookup() (func(owner, name string) (string, error), func()) {
-	var reg *registry.Registry
-	base := s.lookupRepo
-	if base == nil {
-		base = func(owner, name string) (string, error) {
-			if reg == nil {
-				opened, err := openHomeRegistry()
-				if err != nil {
-					return "", err
-				}
-				reg = opened
-			}
-			entry, err := reg.Lookup(owner, name)
-			if err != nil {
-				return "", err
-			}
-			return entry.Path, nil
+// targetRepo chooses the repo a create request runs against. An explicit repo
+// field wins; otherwise the issue URL names it; otherwise the only loaded repo
+// is used.
+func (s *Server) targetRepo(req createRunRequest) (*RepoEngine, error) {
+	if req.Repo != "" {
+		owner, name, ok := splitRepoID(req.Repo)
+		if !ok {
+			return nil, fmt.Errorf("repo must be owner/name, got %q", req.Repo)
 		}
+		repo, found := s.repos.get(owner, name)
+		if !found {
+			return nil, &repoNotRegisteredError{ID: req.Repo}
+		}
+		return repo, nil
 	}
-	lookup := func(owner, name string) (string, error) {
-		path, err := base(owner, name)
+	if req.IssueURL != "" {
+		owner, name, _, err := issue.ParseIssueURL(req.IssueURL)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		served := s.cwd
-		if served == "" {
-			if served, err = os.Getwd(); err != nil {
-				return "", err
-			}
+		repo, found := s.repos.get(owner, name)
+		if !found {
+			return nil, &runinput.RepoNotImportedError{Owner: owner, Name: name}
 		}
-		if !sameDir(path, served) {
-			return "", fmt.Errorf("issue repo %s/%s is imported at %s; this server serves %s (run shuttle serve from that repo)", owner, name, path, served)
-		}
-		return path, nil
+		return repo, nil
 	}
-	closeFn := func() {
-		if reg != nil {
-			_ = reg.Close()
-		}
-	}
-	return lookup, closeFn
+	return s.repos.defaultRepo()
 }
 
-// sameDir compares by file identity so symlinks, /var vs /private/var, and
-// case-insensitive filesystems don't cause false mismatches.
-func sameDir(a, b string) bool {
-	ai, errA := os.Stat(a)
-	bi, errB := os.Stat(b)
-	if errA == nil && errB == nil {
-		return os.SameFile(ai, bi)
+// issueRepoPath is the runinput LookupRepo for one request. It rejects an
+// issue whose repo differs from an explicit repo field, and returns the target
+// repo's path when the issue names it.
+func issueRepoPath(explicit string, target *RepoEngine, owner, name string) (string, error) {
+	if explicit != "" && !strings.EqualFold(explicit, target.ID()) {
+		return "", fmt.Errorf("issue repo %s/%s does not match repo %s", owner, name, explicit)
 	}
-	return cleanAbs(a) == cleanAbs(b)
-}
-
-func cleanAbs(path string) string {
-	if abs, err := filepath.Abs(path); err == nil {
-		return abs
+	if !strings.EqualFold(owner+"/"+name, target.ID()) {
+		return "", &runinput.RepoNotImportedError{Owner: owner, Name: name}
 	}
-	return filepath.Clean(path)
+	return target.Path, nil
 }
 
 func inputErrorStatus(err error) int {
+	var notRegistered *repoNotRegisteredError
+	if errors.As(err, &notRegistered) {
+		return http.StatusNotFound
+	}
+	var unavailable *repoUnavailableError
+	if errors.As(err, &unavailable) {
+		return http.StatusServiceUnavailable
+	}
 	var fetchErr *runinput.FetchError
 	if errors.As(err, &fetchErr) {
 		return http.StatusBadGateway
 	}
 	var importErr *runinput.ImportError
 	if errors.As(err, &importErr) {
-		// Only local registration can fail here; the API never clones. If
-		// multi-repo serve later clones from the API, map this to 502.
+		// Only local registration can fail here; the API never clones.
 		return http.StatusInternalServerError
 	}
 	return http.StatusBadRequest
 }
 
-func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
-	id, err := s.engine.Store.ResolveRunID(chi.URLParam(r, "id"))
-	if err != nil {
-		writeError(w, httpStatusForError(err), err)
-		return
+func (s *Server) listRepos(w http.ResponseWriter, _ *http.Request) {
+	type repoStatus struct {
+		Repo   string `json:"repo"`
+		Path   string `json:"path"`
+		Status string `json:"status"`
+		Error  string `json:"error,omitempty"`
 	}
-	s.writeRun(w, http.StatusOK, id)
+	out := make([]repoStatus, 0)
+	for _, repo := range s.repos.all() {
+		st := repoStatus{Repo: repo.ID(), Path: repo.Path, Status: "ready"}
+		if repo.LoadErr != nil {
+			st.Status = "error"
+			st.Error = repo.LoadErr.Error()
+		}
+		out = append(out, st)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"repos": out})
 }
 
-func (s *Server) ensureRemoteRun(ctx context.Context, runID string) error {
-	run, err := s.engine.Store.GetRun(runID)
+func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
+	repo, id, ok := s.runRepo(w, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+	s.writeRun(w, http.StatusOK, repo, id)
+}
+
+func (s *Server) ensureRemoteRun(ctx context.Context, repo *RepoEngine, runID string) error {
+	run, err := repo.Store.GetRun(runID)
 	if err != nil {
 		return err
 	}
 	if !run.Remote {
 		return nil
 	}
-	if s.enableRemote == nil {
-		return fmt.Errorf("remote mode is not configured on this server")
-	}
-	return s.enableRemote(ctx)
+	return repo.ensureRemote(ctx)
 }
 
 func (s *Server) resumeRun(w http.ResponseWriter, r *http.Request) {
-	id, err := s.engine.Store.ResolveRunID(chi.URLParam(r, "id"))
-	if err != nil {
-		writeError(w, httpStatusForError(err), err)
+	repo, id, ok := s.runRepo(w, chi.URLParam(r, "id"))
+	if !ok {
 		return
 	}
-	if err := s.ensureRemoteRun(r.Context(), id); err != nil {
+	if err := s.ensureRemoteRun(r.Context(), repo, id); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -335,12 +371,12 @@ func (s *Server) resumeRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, ErrRunDriving)
 		return
 	}
-	if err := s.engine.ResumePrepare(r.Context(), id); err != nil {
+	if err := repo.Engine.ResumePrepare(r.Context(), id); err != nil {
 		writeError(w, recoveryHTTPStatus(err), err)
 		return
 	}
 	wait := parseWait(r.URL.Query())
-	if err := s.scheduleDrive(r.Context(), id, wait); err != nil {
+	if err := s.scheduleDrive(r.Context(), repo.Engine, id, wait); err != nil {
 		if errors.Is(err, ErrRunDriving) {
 			writeError(w, http.StatusConflict, err)
 			return
@@ -354,16 +390,15 @@ func (s *Server) resumeRun(w http.ResponseWriter, r *http.Request) {
 	if wait {
 		status = http.StatusOK
 	}
-	s.writeRun(w, status, id)
+	s.writeRun(w, status, repo, id)
 }
 
 func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
-	id, err := s.engine.Store.ResolveRunID(chi.URLParam(r, "id"))
-	if err != nil {
-		writeError(w, httpStatusForError(err), err)
+	repo, id, ok := s.runRepo(w, chi.URLParam(r, "id"))
+	if !ok {
 		return
 	}
-	if err := s.ensureRemoteRun(r.Context(), id); err != nil {
+	if err := s.ensureRemoteRun(r.Context(), repo, id); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -371,13 +406,13 @@ func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&req) // empty body OK
 	}
-	res, err := s.engine.RetryPrepare(r.Context(), id, pipeline.RetryParams{Agent: req.Agent, Model: req.Model, Force: req.Force})
+	res, err := repo.Engine.RetryPrepare(r.Context(), id, pipeline.RetryParams{Agent: req.Agent, Model: req.Model, Force: req.Force})
 	if err != nil {
 		writeError(w, recoveryHTTPStatus(err), err)
 		return
 	}
 	wait := parseWait(r.URL.Query())
-	if err := s.scheduleDrive(r.Context(), res.RunID, wait); err != nil {
+	if err := s.scheduleDrive(r.Context(), repo.Engine, res.RunID, wait); err != nil {
 		if errors.Is(err, ErrRunDriving) {
 			writeError(w, http.StatusConflict, err)
 			return
@@ -387,7 +422,7 @@ func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	run, _ := s.engine.Store.GetRun(res.RunID)
+	run, _ := repo.Store.GetRun(res.RunID)
 	warnings := res.Warnings
 	if warnings == nil {
 		warnings = []string{}
@@ -401,17 +436,15 @@ func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
-	raw := chi.URLParam(r, "id")
-	runID, err := s.engine.Store.ResolveRunID(raw)
-	if err != nil {
+	repo, runID, ok := s.runRepo(w, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+	if err := repo.Engine.Cancel(runID); err != nil {
 		writeError(w, httpStatusForError(err), err)
 		return
 	}
-	if err := s.engine.Cancel(runID); err != nil {
-		writeError(w, httpStatusForError(err), err)
-		return
-	}
-	s.writeRun(w, http.StatusOK, runID)
+	s.writeRun(w, http.StatusOK, repo, runID)
 }
 
 func (s *Server) approveRun(w http.ResponseWriter, r *http.Request) {
@@ -433,16 +466,15 @@ func (s *Server) decideRun(w http.ResponseWriter, r *http.Request, approve bool)
 		return
 	}
 
-	raw := chi.URLParam(r, "id")
-	runID, err := s.engine.Store.ResolveRunID(raw)
-	if err != nil {
-		writeError(w, httpStatusForError(err), err)
+	repo, runID, ok := s.runRepo(w, chi.URLParam(r, "id"))
+	if !ok {
 		return
 	}
-	if err := s.ensureRemoteRun(r.Context(), runID); err != nil {
+	if err := s.ensureRemoteRun(r.Context(), repo, runID); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	var err error
 	if approve {
 		if s.isDriving(runID) {
 			writeError(w, http.StatusConflict, ErrRunDriving)
@@ -451,12 +483,12 @@ func (s *Server) decideRun(w http.ResponseWriter, r *http.Request, approve bool)
 		if req.Message == "" {
 			req.Message = "approved"
 		}
-		err = s.engine.Approve(runID, req.StageID, req.Message)
+		err = repo.Engine.Approve(runID, req.StageID, req.Message)
 	} else {
 		if req.Message == "" {
 			req.Message = "rejected"
 		}
-		err = s.engine.Reject(runID, req.StageID, req.Message)
+		err = repo.Engine.Reject(runID, req.StageID, req.Message)
 	}
 	if err != nil {
 		writeError(w, httpStatusForError(err), err)
@@ -464,7 +496,7 @@ func (s *Server) decideRun(w http.ResponseWriter, r *http.Request, approve bool)
 	}
 	if approve {
 		wait := parseWait(r.URL.Query())
-		if err := s.scheduleDrive(r.Context(), runID, wait); err != nil {
+		if err := s.scheduleDrive(r.Context(), repo.Engine, runID, wait); err != nil {
 			if errors.Is(err, ErrRunDriving) {
 				writeError(w, http.StatusConflict, err)
 				return
@@ -478,10 +510,10 @@ func (s *Server) decideRun(w http.ResponseWriter, r *http.Request, approve bool)
 		if wait {
 			status = http.StatusOK
 		}
-		s.writeRun(w, status, runID)
+		s.writeRun(w, status, repo, runID)
 		return
 	}
-	s.writeRun(w, http.StatusOK, runID)
+	s.writeRun(w, http.StatusOK, repo, runID)
 }
 
 func (s *Server) listPipelines(w http.ResponseWriter, r *http.Request) {
@@ -517,51 +549,122 @@ func parseSinceAPI(since string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("invalid since %q", since)
 }
 
-func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	opts := store.ListRunsOpts{
-		Agent:    q.Get("agent"),
-		Template: q.Get("template"),
-		IssueRef: q.Get("issue"),
+// listOptsFromQuery reads the run filters shared by every store. The parent
+// filter is resolved per repo in listRuns.
+func listOptsFromQuery(q map[string][]string) store.ListRunsOpts {
+	get := func(key string) string {
+		if v := q[key]; len(v) > 0 {
+			return v[0]
+		}
+		return ""
 	}
-	if m := q.Get("model"); m == "unset" {
+	opts := store.ListRunsOpts{
+		Agent:    get("agent"),
+		Template: get("template"),
+		IssueRef: get("issue"),
+	}
+	if m := get("model"); m == "unset" {
 		opts.ModelUnset = true
 	} else if m != "" {
 		opts.Model = m
 	}
-	if st := q.Get("status"); st != "" {
+	if st := get("status"); st != "" {
 		for _, part := range strings.Split(st, ",") {
 			if p := strings.TrimSpace(part); p != "" {
 				opts.Statuses = append(opts.Statuses, store.RunStatus(p))
 			}
 		}
 	}
-	if l := q.Get("limit"); l != "" {
+	if l := get("limit"); l != "" {
 		if n, err := strconv.Atoi(l); err == nil {
 			opts.Limit = n
 		}
 	}
-	if since := q.Get("since"); since != "" {
+	if since := get("since"); since != "" {
 		if t, err := parseSinceAPI(since); err == nil {
 			opts.Since = t
 		}
 	}
-	if p := q.Get("parent"); p != "" {
-		if pid, err := s.engine.Store.ResolveRunID(p); err == nil {
-			opts.ParentID = pid
-		}
-	}
-	runs, err := s.engine.Store.ListRuns(opts)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, s.runsToJSON(runs))
+	return opts
 }
 
-func (s *Server) runsToJSON(runs []store.Run) []any {
+// listTargets returns the repos a list request reads. An empty filter means
+// every ready repo; errored repos are left out rather than failing the list.
+func (s *Server) listTargets(filter string) ([]*RepoEngine, error) {
+	if filter == "" {
+		out := make([]*RepoEngine, 0)
+		for _, repo := range s.repos.all() {
+			if repo.LoadErr == nil && repo.Store != nil {
+				out = append(out, repo)
+			}
+		}
+		return out, nil
+	}
+	owner, name, ok := splitRepoID(filter)
+	if !ok {
+		return nil, fmt.Errorf("repo must be owner/name, got %q", filter)
+	}
+	repo, found := s.repos.get(owner, name)
+	if !found {
+		return nil, &repoNotRegisteredError{ID: filter}
+	}
+	if repo.LoadErr != nil {
+		return nil, &repoUnavailableError{ID: repo.ID(), Err: repo.LoadErr}
+	}
+	return []*RepoEngine{repo}, nil
+}
+
+// taggedRun is one run with the repo that owns it.
+type taggedRun struct {
+	Repo *RepoEngine
+	Run  store.Run
+}
+
+func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	opts := listOptsFromQuery(q)
+	targets, err := s.listTargets(q.Get("repo"))
+	if err != nil {
+		writeError(w, inputErrorStatus(err), err)
+		return
+	}
+	var merged []taggedRun
+	for _, repo := range targets {
+		local := opts
+		if p := q.Get("parent"); p != "" {
+			if parentRepo, pid, err := s.repos.resolveRun(p); err == nil {
+				if parentRepo != repo {
+					continue // children of a run in another repo are not in this store
+				}
+				local.ParentID = pid
+			}
+		}
+		runs, err := repo.Store.ListRuns(local)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		for _, run := range runs {
+			merged = append(merged, taggedRun{Repo: repo, Run: run})
+		}
+	}
+	sort.SliceStable(merged, func(i, j int) bool {
+		return merged[i].Run.CreatedAt.After(merged[j].Run.CreatedAt)
+	})
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if len(merged) > limit {
+		merged = merged[:limit]
+	}
+	writeJSON(w, http.StatusOK, s.runsToJSON(merged))
+}
+
+func (s *Server) runsToJSON(items []taggedRun) []any {
 	type runJSON struct {
 		ID           string `json:"id"`
+		Repo         string `json:"repo"`
 		ParentRunID  string `json:"parent_run_id,omitempty"`
 		Status       string `json:"status"`
 		Agent        string `json:"agent"`
@@ -576,24 +679,28 @@ func (s *Server) runsToJSON(runs []store.Run) []any {
 		OutputsMode  string `json:"outputs_mode,omitempty"`
 	}
 	cache := map[string]*pipeline.Pipeline{}
-	out := make([]any, 0, len(runs))
-	for _, run := range runs {
+	out := make([]any, 0, len(items))
+	for _, item := range items {
+		run := item.Run
+		eng := item.Repo.Engine
 		cs := "unknown"
-		pl, ok := cache[run.TemplateID]
+		cacheKey := item.Repo.Key() + "\x00" + run.TemplateID
+		pl, ok := cache[cacheKey]
 		if !ok {
-			loaded, err := s.engine.TemplateLoader(run.TemplateID)
+			loaded, err := eng.TemplateLoader(run.TemplateID)
 			if err == nil {
 				pl = loaded
 			}
-			cache[run.TemplateID] = pl
+			cache[cacheKey] = pl
 		}
 		if pl != nil {
-			if stages, err := s.engine.Store.GetStageRuns(run.ID); err == nil {
+			if stages, err := item.Repo.Store.GetStageRuns(run.ID); err == nil {
 				cs = pipeline.CurrentStage(pl, stages)
 			}
 		}
 		out = append(out, runJSON{
 			ID:          run.ID,
+			Repo:        item.Repo.ID(),
 			ParentRunID: run.ParentRunID,
 			Status:      string(run.Status),
 			Agent:       run.Agent,
@@ -617,21 +724,21 @@ func (s *Server) runsToJSON(runs []store.Run) []any {
 	return out
 }
 
-func (s *Server) writeRun(w http.ResponseWriter, status int, runID string) {
-	run, err := s.engine.Store.GetRun(runID)
+func (s *Server) writeRun(w http.ResponseWriter, status int, repo *RepoEngine, runID string) {
+	run, err := repo.Store.GetRun(runID)
 	if err != nil {
 		writeError(w, httpStatusForError(err), err)
 		return
 	}
-	stages, err := s.engine.Store.GetStageRuns(runID)
+	stages, err := repo.Store.GetStageRuns(runID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
 	var pl *pipeline.Pipeline
 	outputsMode := ""
-	if s.engine.TemplateLoader != nil {
-		if loaded, err := s.engine.TemplateLoader(run.TemplateID); err == nil {
+	if repo.Engine.TemplateLoader != nil {
+		if loaded, err := repo.Engine.TemplateLoader(run.TemplateID); err == nil {
 			pl = loaded
 			outputsMode = pipeline.OutputsMode(run.TemplateID, pl)
 		}
@@ -639,6 +746,7 @@ func (s *Server) writeRun(w http.ResponseWriter, status int, runID string) {
 
 	resp := runResponse{
 		ID:           run.ID,
+		Repo:         repo.ID(),
 		TemplateID:   run.TemplateID,
 		Status:       string(run.Status),
 		CWD:          run.CWD,
@@ -652,7 +760,7 @@ func (s *Server) writeRun(w http.ResponseWriter, status int, runID string) {
 		UpdatedAt:    run.UpdatedAt.UTC().Format(time.RFC3339),
 		CurrentStage: pipeline.CurrentStage(pl, stages),
 		OutputsMode:  outputsMode,
-		Warnings:     s.engine.StartWarnings(runID),
+		Warnings:     repo.Engine.StartWarnings(runID),
 		Stages:       make([]stageResponse, 0, len(stages)),
 	}
 	for _, stage := range stages {
@@ -679,9 +787,14 @@ func writeError(w http.ResponseWriter, status int, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 
+// httpStatusForError maps run-id resolution and lookup errors. Ambiguous
+// prefixes are 409; short prefixes and other input problems are 400.
 func httpStatusForError(err error) int {
-	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrRunIDNotFound) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows), errors.Is(err, store.ErrRunIDNotFound):
 		return http.StatusNotFound
+	case errors.Is(err, store.ErrRunIDAmbiguous):
+		return http.StatusConflict
 	}
 	return http.StatusBadRequest
 }
