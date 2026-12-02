@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go 1.26, chi, `embed`, Vite 6, React 19, TypeScript, React Router, Vitest. MIT/Apache-2.0 deps only. Node 22.
 
-**Spec:** [`docs/superpowers/specs/2026-11-22-local-web-dashboard-design.md`](../specs/2026-11-22-local-web-dashboard-design.md) (rev 4)
+**Spec:** [`docs/specs/2026-11-22-local-web-dashboard-design.md`](../specs/2026-11-22-local-web-dashboard-design.md) (rev 4)
 
 **Prerequisite:** None beyond shipped API/CLI run parity on `main`. SDLC dogfood is deferred and does not block this plan.
 

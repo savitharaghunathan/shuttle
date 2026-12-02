@@ -2,6 +2,8 @@
 
 Shuttle is a local AI software factory control plane. It runs DAG pipelines with agent runtimes, records each run in SQLite, and opens PRs from GitHub issues.
 
+Docs: [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) · [Specs & Plans](docs/README.md)
+
 ## Quick start (issue → PR)
 
 ```bash
@@ -230,7 +232,7 @@ make ate-kind-smoke
 make ate-kind-clean
 ```
 
-Details: [`deploy/ate/README.md`](deploy/ate/README.md), [`deploy/ate/kind/README.md`](deploy/ate/kind/README.md), design [`docs/superpowers/specs/2026-11-17-ate-remote-workers-design.md`](docs/superpowers/specs/2026-11-17-ate-remote-workers-design.md).
+Details: [`deploy/ate/README.md`](deploy/ate/README.md), [`deploy/ate/kind/README.md`](deploy/ate/kind/README.md), design [`docs/specs/2026-11-17-ate-remote-workers-design.md`](docs/specs/2026-11-17-ate-remote-workers-design.md).
 
 ## Branch and PR lifecycle
 

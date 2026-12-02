@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go, go-git (Apache-2.0), `gh` CLI, cobra, text/template
 
-**Spec:** [`docs/superpowers/specs/2026-08-31-smarter-pr-lifecycle-design.md`](../specs/2026-08-31-smarter-pr-lifecycle-design.md) (rev 4)
+**Spec:** [`docs/specs/2026-08-31-smarter-pr-lifecycle-design.md`](../specs/2026-08-31-smarter-pr-lifecycle-design.md) (rev 4)
 
 ## Global Constraints
 

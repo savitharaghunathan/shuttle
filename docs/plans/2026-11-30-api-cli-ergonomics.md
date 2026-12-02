@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go 1.26, chi, `net/http`/`httptest`, existing `pipeline`/`store`/`artifact` packages, Vite/React dashboard (timeout-only change), bash smoke script.
 
-**Spec:** [`docs/superpowers/specs/2026-11-30-api-cli-ergonomics-design.md`](../specs/2026-11-30-api-cli-ergonomics-design.md) (rev 3)
+**Spec:** [`docs/specs/2026-11-30-api-cli-ergonomics-design.md`](../specs/2026-11-30-api-cli-ergonomics-design.md) (rev 3)
 
 ## Global Constraints
 

@@ -1,6 +1,6 @@
 # Ate v1.0.1 Prebuilt Install + Resume Retries — Design
 
-**Status:** Approved for implementation (2026-11-21); amended after design review. Builds on shipped remote workers (`docs/superpowers/specs/2026-11-17-ate-remote-workers-design.md`).
+**Status:** Approved for implementation (2026-11-21); amended after design review. Builds on shipped remote workers (`docs/specs/2026-11-17-ate-remote-workers-design.md`).
 
 ## Problem
 

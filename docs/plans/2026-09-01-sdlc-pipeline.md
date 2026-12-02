@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go, text/template, cobra, existing `shuttle pr open` / branch compliance
 
-**Spec:** [`docs/superpowers/specs/2026-09-01-sdlc-pipeline-design.md`](../specs/2026-09-01-sdlc-pipeline-design.md) (rev 6)
+**Spec:** [`docs/specs/2026-09-01-sdlc-pipeline-design.md`](../specs/2026-09-01-sdlc-pipeline-design.md) (rev 6)
 
 ## Global Constraints
 
