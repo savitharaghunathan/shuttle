@@ -139,8 +139,15 @@ func ensureCheckout(ctx context.Context, cloneURL, dest, label string, opts Impo
 	if IsGitRepo(dest) {
 		return nil
 	}
-	if entries, err := os.ReadDir(dest); err == nil && len(entries) > 0 {
-		return fmt.Errorf("%s exists but is not a git repository; remove it or import a different path", dest)
+	if info, err := os.Lstat(dest); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("%s exists and is not a directory; remove it or import a different path", dest)
+		}
+		if entries, err := os.ReadDir(dest); err == nil && len(entries) > 0 {
+			return fmt.Errorf("%s exists but is not a git repository; remove it or import a different path", dest)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("stat %s: %w", dest, err)
 	}
 
 	tmpRoot := filepath.Join(home.ReposDir(), ".tmp")
