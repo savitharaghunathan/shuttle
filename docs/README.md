@@ -25,3 +25,4 @@ Each plan links its spec in its header. The Features table below pairs them up.
 | 2026-11-22 | Local web dashboard | [spec](specs/2026-11-22-local-web-dashboard-design.md) | [plan](plans/2026-11-22-local-web-dashboard.md) |
 | 2026-11-30 | API / CLI ergonomics | [spec](specs/2026-11-30-api-cli-ergonomics-design.md) | [plan](plans/2026-11-30-api-cli-ergonomics.md) |
 | 2026-12-01 | Zero-touch repo discovery | [spec](specs/2026-12-01-zero-touch-repo-discovery-design.md) | [plan](plans/2026-12-01-zero-touch-repo-discovery.md) |
+| 2026-12-01 | Multi-repo serve | [spec](specs/2026-12-01-multi-repo-serve-design.md) | [plan](plans/2026-12-01-multi-repo-serve.md) |

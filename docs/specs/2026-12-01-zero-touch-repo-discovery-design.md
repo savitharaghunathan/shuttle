@@ -1,6 +1,6 @@
 # Zero-touch repo discovery — Design
 
-**Status:** Revised after lead-engineer review (2026-12-01). Next: user review, then writing-plans.
+**Status:** Revised after lead-engineer review (2026-12-01). **Partly superseded by Multi-repo serve** (`docs/specs/2026-12-01-multi-repo-serve-design.md`): the API auto-import hook (`registerServedHook`, the served-directory registration and its `servedRepoLookup` wiring) was removed, and `auto_import: true` on `POST /v1/runs` now returns 400. The CLI auto-import behavior in this spec is unchanged.
 
 ## Problem
 

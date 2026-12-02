@@ -1,6 +1,6 @@
 # Multi-repo serve — Design
 
-**Status:** Revised after review (2026-12-01). Re-ranks Multi-repo serve to the ROADMAP Next item. Builds on API / CLI ergonomics (async mutations, single-flight drive, artifacts, OpenAPI) and zero-touch repo discovery. Follow-up to `docs/specs/2026-11-30-api-cli-ergonomics-design.md`, which deferred this work.
+**Status:** Implemented on `feat/multi-repo-serve` (2026-12-01); docs updated to match. Re-ranks Multi-repo serve to the ROADMAP Next item. Builds on API / CLI ergonomics (async mutations, single-flight drive, artifacts, OpenAPI) and zero-touch repo discovery. Follow-up to `docs/specs/2026-11-30-api-cli-ergonomics-design.md`, which deferred this work.
 
 ## Problem
 

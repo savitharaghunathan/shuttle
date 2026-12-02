@@ -8,6 +8,8 @@ Shuttle is a local-first AI software factory control plane written in Go (`githu
 
 Both entrypoints—the Cobra CLI (`shuttle`) and the localhost HTTP server + embedded React dashboard (`shuttle serve` on `127.0.0.1:8080`)—share the same input resolver, DAG engine, worker registry, and SQLite stores.
 
+`shuttle serve` loads every repo in the global registry at startup and builds one engine and one store per repo. Create requests pick the target repo with `repo` (or the issue's repo), and run-scoped routes find the owning repo by run id across stores. A repo that cannot load is reported as errored on `GET /v1/repos` and does not stop the others. The CLI still drives one engine for its working directory.
+
 ```mermaid
 flowchart TB
     subgraph Entrypoints["Entrypoints"]
@@ -107,7 +109,7 @@ flowchart LR
 When triggered with `--issue` (CLI) or `issue_url` (`POST /v1/runs`), `runinput.ResolveInput` resolves the repository in `registry.db`, optionally invokes the caller's `AutoImport` hook on `ErrNotFound`, freezes the fetched issue into `inputs/spec.md`, and hands execution to `pipeline.Engine`.
 
 - **CLI auto-import** can atomically clone (`GH_TOKEN` → `GITHUB_TOKEN` → `gh auth token` → anonymous) into `repos/.tmp/clone-*`, rename into `repos/<owner>/<name>`, scaffold `shuttle.yaml`, and register.
-- **API auto-import (`shuttle serve`)** never clones; if `auto_import: true` and the served directory's `origin` matches the issue's `owner/name`, it registers the served directory in place.
+- **API (`shuttle serve`)** never clones and never registers repos. An issue for an unregistered repo returns 400 with an import hint. `auto_import: true` on a create request is rejected with 400.
 
 ```mermaid
 sequenceDiagram
@@ -126,7 +128,7 @@ sequenceDiagram
     RI->>Reg: Lookup(owner, name)
     alt Repo not registered (ErrNotFound)
         RI->>Entry: AutoImport(ctx, owner, name)
-        Note over Entry,Repo: CLI: check --no-import / --import / config.yaml + allowlist,<br/>atomic go-git clone + scaffold shuttle.yaml<br/>API: verify served dir origin matches (never clones)
+        Note over Entry,Repo: CLI only: check --no-import / --import / config.yaml + allowlist,<br/>atomic go-git clone + scaffold shuttle.yaml<br/>API never reaches this branch (unregistered repo → 400 with import hint)
         Entry->>Repo: Import & Upsert
         Repo->>Reg: Upsert(owner, name, local_path)
         Entry-->>RI: local_path
