@@ -1,0 +1,264 @@
+# Shuttle Architecture
+
+Shuttle is a local-first AI software factory control plane written in Go (`github.com/savitharaghunathan/shuttle`). It resolves specs or GitHub issues, drives DAG pipelines across local CLI agents or remote Agent Substrate (`ate`) actors, persists run state and artifacts in per-repo SQLite databases, and opens idempotent pull requests.
+
+---
+
+## 1. System Overview
+
+Both entrypoints—the Cobra CLI (`shuttle`) and the localhost HTTP server + embedded React dashboard (`shuttle serve` on `127.0.0.1:8080`)—share the same input resolver, DAG engine, worker registry, and SQLite stores.
+
+```mermaid
+flowchart TB
+    subgraph Entrypoints["Entrypoints"]
+        CLI["CLI<br/>(cmd/shuttle, internal/cli)"]
+        UI["Embedded Web UI<br/>(web/ -> internal/ui)"]
+        HTTP["HTTP Server 127.0.0.1:8080<br/>(internal/api + api/openapi.yaml)"]
+        UI -->|"REST /v1/*"| HTTP
+    end
+
+    subgraph ControlPlane["Control Plane"]
+        RI["Run Input & Template Resolver<br/>(internal/runinput, internal/templates)"]
+        ENG["Pipeline DAG Engine & Recovery<br/>(internal/pipeline)"]
+        WR["Worker Registry<br/>(internal/worker)"]
+    end
+
+    subgraph State["Local State"]
+        GLOBAL["Global Home ~/.shuttle<br/>config.yaml + registry.db + repos/<br/>(internal/home, internal/config, internal/registry)"]
+        REPOSTORE["Per-Repo State {repo}/.shuttle<br/>shuttle.db + runs/{id}/<br/>(internal/store, internal/artifact)"]
+        REPOCFG["Repo Config & Checkout<br/>shuttle.yaml + pipelines/<br/>(internal/config, internal/repo)"]
+    end
+
+    subgraph Execution["Stage Workers & External Systems"]
+        LOCAL["Local Workers<br/>intake | shell | exec | manual<br/>CLI presets: claude, cursor, codex, opencode"]
+        ATE["Remote Worker (--remote)<br/>AteAgent (internal/worker, internal/ate)"]
+        SUBSTRATE["Agent Substrate Cluster<br/>gRPC Control :8443 + HTTP Task API :8000"]
+        GH["GitHub<br/>go-git HTTPS/SSH + gh CLI<br/>(internal/repo, internal/issue)"]
+    end
+
+    CLI --> RI
+    HTTP --> RI
+    CLI --> ENG
+    HTTP -->|"single-flight async drive<br/>or ?wait=1"| ENG
+
+    RI --> GLOBAL
+    RI -->|"gh issue view"| GH
+    RI --> REPOCFG
+
+    ENG --> REPOSTORE
+    ENG --> WR
+    ENG -->|"branch preflight & remote verify"| GH
+
+    WR --> LOCAL
+    WR --> ATE
+    ATE -->|"Ensure / Resume / Suspend<br/>+ RunTask"| SUBSTRATE
+    ATE -->|"fetch & checkout branch"| GH
+    SUBSTRATE -->|"git push branch"| GH
+    LOCAL -->|"git push / shuttle pr open"| GH
+```
+
+### Package Map
+
+| Layer | Packages | Responsibility |
+|-------|----------|----------------|
+| Entrypoints | `cmd/shuttle`, `internal/cli`, `internal/api`, `internal/ui`, `api` | CLI commands, localhost Chi HTTP server, single-flight background run driver, embedded Vite/React UI, embedded `openapi.yaml`. |
+| Input & discovery | `internal/runinput`, `internal/issue`, `internal/repo`, `internal/registry`, `internal/home`, `internal/config` | Template resolution (`--headless` swap), issue URL parsing & `gh` fetch, global `$SHUTTLE_HOME/config.yaml`, SQLite repo registry, atomic `go-git` clone + token auth, `shuttle.yaml` scaffolding & loading. |
+| Orchestration | `internal/pipeline`, `internal/templates` | Embedded (`pr-factory`, `sdlc`, `*-headless`) and overlay (`pipelines/*.yaml`) DAG loading, topological scheduling, prompt/artifact rendering, branch compliance, `resume` / `retry` recovery. |
+| Persistence | `internal/store`, `internal/artifact` | Per-repo SQLite (`runs`, `stage_runs`, `approvals`), prefix run-ID resolution, sandboxed artifact and log listing/reading. |
+| Workers | `internal/worker`, `internal/ate` | `Worker` interface (`intake`, `shell`, `exec`, `manual`, local CLI presets, and `AteAgent` over gRPC + HTTP). |
+
+---
+
+## 2. Storage & Filesystem Layout
+
+Shuttle separates **machine-wide repo discovery** (`$SHUTTLE_HOME`, default `~/.shuttle`) from **per-repository run state** (`<repo>/.shuttle`). Each repository has a single-writer SQLite database (`MaxOpenConns(1)`).
+
+```mermaid
+flowchart LR
+    subgraph Home["$SHUTTLE_HOME (default ~/.shuttle)"]
+        GCFG["config.yaml<br/>auto_import, auto_import_owners"]
+        REGDB[("registry.db<br/>repos(owner, name, remote_url, local_path)")]
+        CLONES["repos/{owner}/{name}/<br/>default clone checkouts<br/>repos/.tmp/clone-* (atomic staging)"]
+    end
+
+    subgraph Repo["Registered Target Repository ({local_path})"]
+        SYAML["shuttle.yaml<br/>workers, test, open_pr, ship, ate"]
+        OVL["pipelines/*.yaml<br/>optional local overlays"]
+        subgraph WorkRoot[".shuttle/ (work_root)"]
+            RUNDB[("shuttle.db<br/>runs | stage_runs | approvals")]
+            subgraph RunDir["runs/{run-id}/"]
+                SPEC["inputs/spec.md (frozen spec)"]
+                ART["artifacts/spec<br/>artifacts/{stage-id}/summary"]
+                LOGS["logs/{stage-id}.log"]
+                APPR["approvals/{stage-id}.md"]
+                REC[".recovery/{timestamp}/<br/>archived logs & artifacts on resume"]
+            end
+        end
+    end
+
+    REGDB -.->|"Lookup(owner, name)<br/>case-insensitive"| Repo
+    CLONES -.->|"default local_path"| Repo
+```
+
+---
+
+## 3. Issue-to-PR Execution & Zero-Touch Discovery
+
+When triggered with `--issue` (CLI) or `issue_url` (`POST /v1/runs`), `runinput.ResolveInput` resolves the repository in `registry.db`, optionally invokes the caller's `AutoImport` hook on `ErrNotFound`, freezes the fetched issue into `inputs/spec.md`, and hands execution to `pipeline.Engine`.
+
+- **CLI auto-import** can atomically clone (`GH_TOKEN` → `GITHUB_TOKEN` → `gh auth token` → anonymous) into `repos/.tmp/clone-*`, rename into `repos/<owner>/<name>`, scaffold `shuttle.yaml`, and register.
+- **API auto-import (`shuttle serve`)** never clones; if `auto_import: true` and the served directory's `origin` matches the issue's `owner/name`, it registers the served directory in place.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Caller as User / Web UI
+    participant Entry as CLI or HTTP API
+    participant RI as runinput.ResolveInput
+    participant Reg as registry.db
+    participant Repo as internal/repo + GitHub
+    participant Eng as pipeline.Engine
+    participant DB as .shuttle/shuttle.db
+    participant W as Worker (Agent / Shell)
+
+    Caller->>Entry: shuttle run --issue URL [--import]  /  POST /v1/runs
+    Entry->>RI: ResolveInput(issueURL, LookupRepo, AutoImport)
+    RI->>Reg: Lookup(owner, name)
+    alt Repo not registered (ErrNotFound)
+        RI->>Entry: AutoImport(ctx, owner, name)
+        Note over Entry,Repo: CLI: check --no-import / --import / config.yaml + allowlist,<br/>atomic go-git clone + scaffold shuttle.yaml<br/>API: verify served dir origin matches (never clones)
+        Entry->>Repo: Import & Upsert
+        Repo->>Reg: Upsert(owner, name, local_path)
+        Entry-->>RI: local_path
+    end
+    RI->>Repo: gh issue view {N} --json title,body
+    RI-->>Entry: Resolved{CWD, SpecContent, IssueRef}
+
+    Entry->>Eng: Start(StartParams)
+    Eng->>DB: CreateRun + CreateStageRuns + write inputs/spec.md
+    loop Topological DAG loop while stages ready
+        Eng->>DB: Stage -> running
+        Eng->>W: Execute(Request{Prompt, ArtifactBodies, Branch, ...})
+        W-->>Eng: Result{Status, Summary} + logs/{stage}.log
+        alt Stage == implement
+            Eng->>Repo: Verify refs/heads/shuttle/issue-{N} on origin
+        end
+        Eng->>DB: Persist artifacts/{stage}/summary + Stage status
+    end
+    alt Manual gate (approve_pr / approve_ship)
+        Eng->>DB: Stage -> waiting_approval, Run -> blocked
+        Caller->>Entry: shuttle approve {run-id}  /  POST /v1/runs/{id}/approve
+        Entry->>Eng: ApproveDecision + Drive
+    end
+    Eng->>W: Execute open_pr / ship ("shuttle pr open")
+    W->>Repo: gh pr list (idempotent) -> gh pr create
+    Eng->>DB: Run -> succeeded
+```
+
+---
+
+## 4. Built-in Pipeline DAGs & Artifact Flow
+
+Shuttle embeds two primary workflows (`internal/templates/`) plus their `-headless` counterparts (which omit the `manual` gate stage):
+
+1. **`pr-factory` / `pr-factory-headless`** — fast single-agent path from spec or issue to PR.
+2. **`sdlc` / `sdlc-headless`** — multi-stage path where upstream deliverables (`outputs: [summary]`, capped at 128 KiB per injected body) are inlined directly into downstream prompts via `{{.ArtifactBodies.<stage>}}`. Read-only stages (`readonly: true`) use `readonly_worker` and strip `--yolo`.
+
+```mermaid
+flowchart LR
+    subgraph PRFactory["pr-factory (fast path)"]
+        direction LR
+        P_SPEC[("inputs/spec.md")] --> P_IN["intake<br/>(worker: intake)"]
+        P_IN -->|"artifacts/spec"| P_IMP["implement<br/>(agent, mutating)<br/>branch: shuttle/issue-N"]
+        P_IMP -->|"git push + summary"| P_TEST["test<br/>(worker: shell)"]
+        P_TEST --> P_GATE{"approve_pr<br/>(worker: manual)<br/>omitted in -headless"}
+        P_GATE --> P_PR["open_pr<br/>(worker: shell)<br/>shuttle pr open"]
+    end
+
+    subgraph SDLC["sdlc (plan -> design -> implement -> test -> review -> ship)"]
+        direction LR
+        S_SPEC[("inputs/spec.md")] --> S_PLAN["plan<br/>(agent, readonly)"]
+        S_PLAN -->|"ArtifactBodies.plan"| S_DES["design<br/>(agent, readonly)"]
+        S_DES -->|"ArtifactBodies.design"| S_IMP["implement<br/>(agent, mutating)<br/>branch: shuttle/issue-N"]
+        S_IMP -->|"git push + summary"| S_TEST["test<br/>(worker: shell)"]
+        S_IMP -.->|"ArtifactBodies.implement"| S_REV
+        S_TEST -->|"logs/test.log tail"| S_REV["review<br/>(agent, readonly, advisory)"]
+        S_REV --> S_GATE{"approve_ship<br/>(worker: manual)<br/>omitted in -headless"}
+        S_GATE --> S_SHIP["ship<br/>(worker: shell)<br/>shuttle pr open"]
+    end
+```
+
+---
+
+## 5. Run & Stage State Machines
+
+Run state and stage state are persisted in `<repo>/.shuttle/shuttle.db` (`internal/store`).
+
+- **`shuttle resume <run-id>`** operates on `failed` or `cancelled` runs in place: failed/cancelled stages reset to `pending`, their prior logs and artifacts move to `.recovery/<timestamp>/`, and completed upstream stages are kept.
+- **`shuttle retry <run-id>`** creates a **new** run (`parent_run_id` set) from the frozen `inputs/spec.md`, reusing the root run's branch.
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> pending: Start / Retry
+    pending --> running: Drive begins
+    running --> blocked: Stage enters waiting_approval
+    blocked --> running: Approve
+    blocked --> failed: Reject
+    running --> succeeded: All stages succeeded / skipped
+    running --> failed: Stage failed (retries exhausted)
+    running --> cancelled: Cancel / ctx cancelled
+    failed --> running: Resume (archives reset stages to .recovery/)
+    cancelled --> running: Resume
+    failed --> pending: Retry (spawns child run from frozen spec.md)
+    succeeded --> pending: Retry --force (spawns child run)
+```
+
+### Stage Lifecycle (`stage_runs.status`)
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> pending
+    pending --> ready: Upstream dependencies succeeded
+    pending --> skipped: Condition false / upstream skipped
+    ready --> running: Worker dispatched
+    ready --> waiting_approval: worker == manual
+    waiting_approval --> succeeded: Approve
+    waiting_approval --> rejected: Reject
+    running --> succeeded: Exit 0 & outputs + branch verified
+    running --> running: Retry attempt (2s backoff)
+    running --> failed: Retries exhausted or compliance error
+    running --> cancelled: Run cancelled
+```
+
+---
+
+## 6. Remote Worker Mode (`--remote` / Agent Substrate)
+
+With `--remote` (or `"remote": true` on `POST /v1/runs`), Shuttle keeps orchestration, SQLite state, `test`, gates, and `open_pr` / `ship` on the local machine, while replacing the `claude` agent worker with `worker.AteAgent` (`internal/ate`). Each `(owner, repo, agent)` tuple maps to a sticky actor in the configured `atespace`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Eng as pipeline.Engine (Local)
+    participant Ate as worker.AteAgent (Local)
+    participant Ctrl as ate Control API (gRPC :8443)
+    participant Actor as Sticky Claude Actor (HTTP :8000)
+    participant Origin as GitHub Remote (origin)
+    participant LocalGit as Local Checkout ({repo})
+
+    Eng->>Ate: Execute(stage, prompt, branch, repoURL, readOnly)
+    Ate->>Ctrl: EnsureActor(atespace, actorName, actorTemplate)
+    loop Backoff on 503 / RESOURCE_EXHAUSTED / ABORTED
+        Ate->>Ctrl: ResumeActor(atespace, actorName)
+    end
+    Ate->>Actor: POST task (prompt, model, branch, repoURL, readOnly)
+    Actor->>Origin: clone/fetch + commit & push branch (when !readOnly)
+    Actor-->>Ate: Stream output -> logs/{stage}.log + TaskResponse{Summary}
+    Ate->>Origin: git fetch origin {branch}
+    Ate->>LocalGit: Checkout {branch} for downstream local stages
+    Ate->>Ctrl: SuspendActor(atespace, actorName)
+    Ate-->>Eng: Result{StatusSucceeded, Summary}
+    Eng->>LocalGit: Run local shell stage (test -> approve -> shuttle pr open)
+```

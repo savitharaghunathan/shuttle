@@ -2,6 +2,7 @@
 
 | Path | What it holds |
 |------|---------------|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | System overview, storage layout, pipeline DAGs, state machines, and remote worker diagrams. |
 | [ROADMAP.md](ROADMAP.md) | What is shipped, what is next, and what is parked. Start here. |
 | [specs/](specs/) | Design specs. One per feature, dated by when it was written. |
 | [plans/](plans/) | Implementation plans. Each names the spec it implements. |
