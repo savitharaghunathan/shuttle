@@ -127,4 +127,8 @@ func TestRegistryLookupPrefersExact(t *testing.T) {
 	if err != nil || got.Path != "/tmp/lower" {
 		t.Fatalf("Lookup = %+v, %v; want exact /tmp/lower", got, err)
 	}
+	got, err = reg.Lookup("Acme", "Widget")
+	if err != nil || got.Path != "/tmp/upper" {
+		t.Fatalf("Lookup = %+v, %v; want exact /tmp/upper", got, err)
+	}
 }

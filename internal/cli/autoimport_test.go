@@ -247,6 +247,9 @@ func TestAutoImportCloneFailureLeavesNothingAndHidesToken(t *testing.T) {
 	if !strings.Contains(msg, "GH_TOKEN") || strings.Contains(msg, "s3cret-token") {
 		t.Fatalf("message %q must name the source and never the token value", msg)
 	}
+	if strings.Contains(env.errOut.String(), "s3cret-token") {
+		t.Fatalf("stderr %q must never contain the token value", env.errOut.String())
+	}
 	if _, statErr := os.Stat(env.wantPath()); !os.IsNotExist(statErr) {
 		t.Fatalf("destination exists after failed clone: %v", statErr)
 	}

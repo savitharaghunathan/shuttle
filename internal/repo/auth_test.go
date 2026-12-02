@@ -56,8 +56,12 @@ func TestDefaultTokenSourcesOrderAndNames(t *testing.T) {
 }
 
 func TestCloneAuthOnlyForGitHubHTTPS(t *testing.T) {
-	if _, ok := cloneAuth("https://github.com/org/demo.git", "tok").(*githttp.BasicAuth); !ok {
+	ba, ok := cloneAuth("https://github.com/org/demo.git", "tok").(*githttp.BasicAuth)
+	if !ok {
 		t.Fatal("github https with token must use basic auth")
+	}
+	if ba.Username != "x-access-token" || ba.Password != "tok" {
+		t.Fatalf("BasicAuth = %+v, want Username=x-access-token Password=tok", ba)
 	}
 	for _, tc := range []struct{ name, url, token string }{
 		{"empty token", "https://github.com/org/demo.git", ""},
