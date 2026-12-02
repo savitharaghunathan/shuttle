@@ -41,30 +41,19 @@ Embedded Vite/React UI on `shuttle serve` at `http://127.0.0.1:8080/`: list/deta
 ### API / CLI ergonomics
 Localhost API trust and usability: create always binds the served repo (any non-empty request `cwd` → 400). Create / resume / approve / retry are non-blocking with a single-flight server-owned drive; poll `GET /v1/runs/{id}`, or pass `?wait=1` to block. `GET /v1/runs/{id}/artifacts` (list and get-by-name) is sandboxed like stage logs and shares a list helper with the CLI. OpenAPI for `/v1` is checked in and served at `GET /openapi.yaml`. Spec: `docs/superpowers/specs/2026-11-30-api-cli-ergonomics-design.md`. Not included: multi-repo serve, job resources, SSE, spec upload, dashboard artifact UI.
 
+### Zero-touch repo discovery
+`run --issue` can import a repo on first use. CLI: `--import` / `--no-import`, plus a global `$SHUTTLE_HOME/config.yaml` (`auto_import`, `auto_import_owners`); clones are atomic and authenticate with `GH_TOKEN` / `GITHUB_TOKEN` / `gh auth token`. `shuttle serve` registers its own directory when its `origin` matches the issue's repo (no clone); API requests can disable but never enable auto-import. Spec: `docs/superpowers/specs/2026-12-01-zero-touch-repo-discovery-design.md`. Not included: API clone-on-create (needs multi-repo serve), scanning for existing checkouts, non-GitHub hosts, SSH clone URLs.
+
 ---
 
 ## Next
 
 Items are in priority order. Do not start a later item until the one above it has moved to Shipped (or been explicitly re-ranked).
 
-### Zero-touch repo discovery
-**Goal:** `run --issue` can resolve and register a repo the first time, without a separate import step. Explicit import stays the default; auto-import is opt-in.
-
-Active build. Spec: `docs/superpowers/specs/2026-12-01-zero-touch-repo-discovery-design.md`.
-
-Capabilities to ship:
-
-- CLI `run --issue` clones, scaffolds `shuttle.yaml`, and registers an unregistered repo when auto-import is enabled; `--import` / `--no-import` override per run.
-- Global `$SHUTTLE_HOME/config.yaml` with `auto_import` and an `auto_import_owners` allowlist, because a cloned repo's `shuttle.yaml` can define commands Shuttle runs.
-- Clone auth from `GH_TOKEN` / `GITHUB_TOKEN`, then `gh auth token`, then anonymous; atomic temp-dir clone so failures leave nothing behind.
-- `serve` registers the served directory when its `origin` matches the issue's repo (no clone); API requests can disable auto-import but never enable it.
-
-Out of this item: multi-repo serve (API clone-on-create), scanning for existing local checkouts, non-GitHub hosts, SSH clone URLs.
-
 ### Full SDLC pipeline (parked)
 **Goal:** Ship the embedded `sdlc` template as a first-class product path: plan → design → implement → test → review → approve → ship.
 
-Implementation is on `main`. **Parked** — dogfood checklist deferred; not the active build while zero-touch repo discovery is in progress. Re-rank explicitly before treating this as Next again.
+Implementation is on `main`. **Parked** — dogfood checklist deferred; parked while other items ship. Re-rank explicitly before treating this as Next again.
 
 Capabilities ready:
 

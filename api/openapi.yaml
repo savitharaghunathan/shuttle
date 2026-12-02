@@ -370,6 +370,13 @@ components:
         issue_url: { type: string }
         headless: { type: boolean }
         remote: { type: boolean }
+        auto_import:
+          type: boolean
+          description: >
+            Set to false to opt out of auto-import for this request. A request
+            can never enable auto-import that $SHUTTLE_HOME/config.yaml leaves
+            off. When enabled, the server registers its served directory only
+            if that directory's origin matches the issue's repo; it never clones.
     RetryRequest:
       type: object
       properties:
