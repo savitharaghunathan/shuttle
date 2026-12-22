@@ -413,6 +413,21 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			return true, nil
 		}
 		rctx.ArtifactBodies = bodies
+		if stageDef != nil && strings.Contains(stageDef.Prompt, "{{.ArtifactBodies.spec}}") && strings.TrimSpace(bodies["spec"]) == "" {
+			sr.Status = store.StageStatusFailed
+			msg := "task spec is empty; provide a non-empty --spec file or issue body before starting the agent"
+			sr.Summary = &msg
+			if err := e.Store.UpdateStage(sr); err != nil {
+				return false, err
+			}
+			if err := e.skipRemaining(runID); err != nil {
+				return false, err
+			}
+			if err := e.Store.UpdateRunStatus(runID, store.RunStatusFailed); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
 		var renderedPrompt string
 		var renderedCmd []string
 		if stageDef != nil {

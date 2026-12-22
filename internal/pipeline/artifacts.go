@@ -78,9 +78,6 @@ func loadWholeBody(bodies map[string]string, key, path string) error {
 		return fmt.Errorf("stat artifact %s: %w", key, err)
 	}
 	if info.Size() == 0 {
-		if key == "spec" {
-			return fmt.Errorf("task spec is empty; provide a non-empty --spec file or issue body before starting the agent")
-		}
 		return nil
 	}
 	if info.Size() > maxArtifactBodyBytes {
