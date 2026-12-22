@@ -6,7 +6,12 @@ stages:
   - id: implement
     depends_on: [intake]
     prompt: |
-      Implement the requested change from the intake artifacts.
+      Implement the task described below. Treat the task text as the source of truth.
+
+      <task>
+      {{.ArtifactBodies.spec}}
+      </task>
+
       You MUST use branch {{.Branch}} exactly.
       Create it from the default branch if needed, commit your changes, and push to origin.
       If the branch already exists locally or on the remote, continue on it and push updates.

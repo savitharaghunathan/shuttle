@@ -129,6 +129,18 @@ func TestLoadArtifactBodies_EmptyFileOmitted(t *testing.T) {
 	}
 }
 
+func TestLoadArtifactBodies_EmptySpecFailsActionably(t *testing.T) {
+	runDir := t.TempDir()
+	writeFile(t, filepath.Join(runDir, "artifacts", "spec"), "")
+
+	_, err := loadArtifactBodies(runDir, "implement", &Pipeline{
+		Stages: []Stage{{ID: "implement"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "task spec is empty") {
+		t.Fatalf("loadArtifactBodies() = %v, want actionable empty spec error", err)
+	}
+}
+
 func TestLoadArtifactBodies_OversizedBodyFails(t *testing.T) {
 	runDir := t.TempDir()
 	writeFile(t, filepath.Join(runDir, "artifacts", "spec"), strings.Repeat("x", maxArtifactBodyBytes+1))
