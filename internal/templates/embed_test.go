@@ -42,6 +42,39 @@ func TestGetPrFactoryTemplate(t *testing.T) {
 	}
 }
 
+func TestPrFactoryImplementPromptsContainRenderedFrozenTask(t *testing.T) {
+	for _, id := range []string{"pr-factory", "pr-factory-headless"} {
+		t.Run(id, func(t *testing.T) {
+			p, err := templates.Get(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var implement pipeline.Stage
+			for _, stage := range p.Stages {
+				if stage.ID == "implement" {
+					implement = stage
+					break
+				}
+			}
+			const task = "unique frozen task phrase"
+			const branch = "shuttle/issue-21"
+			got, err := pipeline.Render(implement.Prompt, pipeline.RenderContext{
+				ArtifactBodies: map[string]string{"spec": task},
+				Branch:         branch,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Count(got, task) != 1 {
+				t.Fatalf("rendered prompt contains task %d times, want once: %q", strings.Count(got, task), got)
+			}
+			if !strings.Contains(got, "You MUST use branch "+branch+" exactly.") {
+				t.Fatalf("rendered prompt missing branch %q: %q", branch, got)
+			}
+		})
+	}
+}
+
 func TestGetSDLCTemplate(t *testing.T) {
 	p, err := templates.Get("sdlc")
 	if err != nil {
