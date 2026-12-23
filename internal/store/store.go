@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -74,6 +75,37 @@ type StageRun struct {
 	TimeoutMS *int64
 	Summary   *string
 	LogPath   *string
+}
+
+type VerificationResult struct {
+	RunID          string
+	CheckName      string
+	Phase          string
+	SHA            string
+	Command        []string
+	Outcome        string
+	Classification string
+	DurationMS     int64
+	ExitCode       *int
+	LogPath        string
+	Detail         string
+}
+
+type VerificationDiff struct {
+	RunID              string
+	BaseSHA            string
+	CandidateSHA       string
+	Available          bool
+	Detail             string
+	ChangedPaths       []string
+	TestPaths          []string
+	ProtectedPaths     []string
+	ChangedFiles       int
+	ChangedLines       int
+	MaxChangedFiles    int
+	MaxDiffLines       int
+	ProtectedViolation bool
+	LimitsExceeded     bool
 }
 
 type ListRunsOpts struct {
@@ -662,6 +694,109 @@ WHERE id = ?`,
 	return nil
 }
 
+func (s *Store) SaveVerificationResult(result VerificationResult) error {
+	command, err := json.Marshal(result.Command)
+	if err != nil {
+		return fmt.Errorf("encode verification command for %s/%s: %w", result.RunID, result.CheckName, err)
+	}
+	_, err = s.db.Exec(`INSERT OR REPLACE INTO verification_results
+(run_id, check_name, phase, sha, command_json, outcome, classification, duration_ms, exit_code, log_path, detail)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, result.RunID, result.CheckName, result.Phase, result.SHA, string(command), result.Outcome, result.Classification, result.DurationMS, result.ExitCode, result.LogPath, result.Detail)
+	if err != nil {
+		return fmt.Errorf("save verification result %s/%s/%s: %w", result.RunID, result.CheckName, result.Phase, err)
+	}
+	return nil
+}
+
+func (s *Store) ListVerificationResults(runID string) ([]VerificationResult, error) {
+	rows, err := s.db.Query(`SELECT run_id, check_name, phase, sha, command_json, outcome, classification, duration_ms, exit_code, log_path, detail
+FROM verification_results WHERE run_id = ? ORDER BY check_name, phase`, runID)
+	if err != nil {
+		return nil, fmt.Errorf("list verification results for run %s: %w", runID, err)
+	}
+	defer rows.Close()
+	results := make([]VerificationResult, 0)
+	for rows.Next() {
+		var result VerificationResult
+		var commandJSON string
+		var exitCode sql.NullInt64
+		if err := rows.Scan(&result.RunID, &result.CheckName, &result.Phase, &result.SHA, &commandJSON, &result.Outcome, &result.Classification, &result.DurationMS, &exitCode, &result.LogPath, &result.Detail); err != nil {
+			return nil, fmt.Errorf("scan verification result: %w", err)
+		}
+		if err := json.Unmarshal([]byte(commandJSON), &result.Command); err != nil {
+			return nil, fmt.Errorf("decode verification command for %s/%s: %w", result.RunID, result.CheckName, err)
+		}
+		if exitCode.Valid {
+			code := int(exitCode.Int64)
+			result.ExitCode = &code
+		}
+		results = append(results, result)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate verification results: %w", err)
+	}
+	return results, nil
+}
+
+func (s *Store) SaveVerificationDiff(diff VerificationDiff) error {
+	changedPaths, err := json.Marshal(diff.ChangedPaths)
+	if err != nil {
+		return fmt.Errorf("encode changed paths: %w", err)
+	}
+	testPaths, err := json.Marshal(diff.TestPaths)
+	if err != nil {
+		return fmt.Errorf("encode test paths: %w", err)
+	}
+	protectedPaths, err := json.Marshal(diff.ProtectedPaths)
+	if err != nil {
+		return fmt.Errorf("encode protected paths: %w", err)
+	}
+	_, err = s.db.Exec(`INSERT OR REPLACE INTO verification_diffs
+(run_id, base_sha, candidate_sha, available, detail, changed_paths_json, test_paths_json, protected_paths_json, changed_files, changed_lines, max_changed_files, max_diff_lines, protected_violation, limits_exceeded)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, diff.RunID, diff.BaseSHA, diff.CandidateSHA, boolToInt(diff.Available), diff.Detail, string(changedPaths), string(testPaths), string(protectedPaths), diff.ChangedFiles, diff.ChangedLines, diff.MaxChangedFiles, diff.MaxDiffLines, boolToInt(diff.ProtectedViolation), boolToInt(diff.LimitsExceeded))
+	if err != nil {
+		return fmt.Errorf("save verification diff for run %s: %w", diff.RunID, err)
+	}
+	return nil
+}
+
+func (s *Store) GetVerificationDiff(runID string) (VerificationDiff, error) {
+	var diff VerificationDiff
+	var changedPaths, testPaths, protectedPaths string
+	var protectedViolation, limitsExceeded int
+	var available int
+	err := s.db.QueryRow(`SELECT run_id, base_sha, candidate_sha, available, detail, changed_paths_json, test_paths_json, protected_paths_json, changed_files, changed_lines, max_changed_files, max_diff_lines, protected_violation, limits_exceeded
+FROM verification_diffs WHERE run_id = ?`, runID).Scan(&diff.RunID, &diff.BaseSHA, &diff.CandidateSHA, &available, &diff.Detail, &changedPaths, &testPaths, &protectedPaths, &diff.ChangedFiles, &diff.ChangedLines, &diff.MaxChangedFiles, &diff.MaxDiffLines, &protectedViolation, &limitsExceeded)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return VerificationDiff{}, ErrVerificationDiffNotFound
+		}
+		return VerificationDiff{}, fmt.Errorf("get verification diff for run %s: %w", runID, err)
+	}
+	for _, encoded := range []struct {
+		name string
+		data string
+		dest *[]string
+	}{{"changed paths", changedPaths, &diff.ChangedPaths}, {"test paths", testPaths, &diff.TestPaths}, {"protected paths", protectedPaths, &diff.ProtectedPaths}} {
+		if err := json.Unmarshal([]byte(encoded.data), encoded.dest); err != nil {
+			return VerificationDiff{}, fmt.Errorf("decode %s for run %s: %w", encoded.name, runID, err)
+		}
+	}
+	diff.ProtectedViolation = protectedViolation != 0
+	diff.LimitsExceeded = limitsExceeded != 0
+	diff.Available = available != 0
+	return diff, nil
+}
+
+var ErrVerificationDiffNotFound = errors.New("verification diff not found")
+
+func boolToInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
 func (s *Store) ResetStages(updates []StageRun) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -837,6 +972,36 @@ CREATE TABLE IF NOT EXISTS stage_runs (
   summary TEXT,
   log_path TEXT,
   UNIQUE(run_id, stage_id)
+);
+CREATE TABLE IF NOT EXISTS verification_results (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  check_name TEXT NOT NULL,
+  phase TEXT NOT NULL,
+  sha TEXT NOT NULL,
+  command_json TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  classification TEXT NOT NULL DEFAULT '',
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  exit_code INTEGER,
+  log_path TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(run_id, check_name, phase)
+);
+CREATE TABLE IF NOT EXISTS verification_diffs (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  base_sha TEXT NOT NULL,
+  candidate_sha TEXT NOT NULL,
+  available INTEGER NOT NULL DEFAULT 0,
+  detail TEXT NOT NULL DEFAULT '',
+  changed_paths_json TEXT NOT NULL,
+  test_paths_json TEXT NOT NULL,
+  protected_paths_json TEXT NOT NULL,
+  changed_files INTEGER NOT NULL DEFAULT 0,
+  changed_lines INTEGER NOT NULL DEFAULT 0,
+  max_changed_files INTEGER NOT NULL DEFAULT 0,
+  max_diff_lines INTEGER NOT NULL DEFAULT 0,
+  protected_violation INTEGER NOT NULL DEFAULT 0,
+  limits_exceeded INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS branch_reservations (
   branch TEXT PRIMARY KEY,

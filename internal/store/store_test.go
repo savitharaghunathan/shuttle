@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +53,66 @@ func TestCreateAndGetRun(t *testing.T) {
 	}
 	if got.UpdatedAt.IsZero() {
 		t.Fatal("UpdatedAt is zero")
+	}
+}
+
+func TestVerificationEvidenceRoundTrips(t *testing.T) {
+	s := openTempStore(t)
+	if err := s.CreateRun(store.Run{ID: "verify-run", TemplateID: "pr-factory", Status: store.RunStatusRunning, CWD: "/repo", RunDir: "/repo/.shuttle/runs/verify-run"}); err != nil {
+		t.Fatal(err)
+	}
+	exitCode := 1
+	result := store.VerificationResult{
+		RunID:          "verify-run",
+		CheckName:      "unit",
+		Phase:          "candidate",
+		SHA:            "candidate-sha",
+		Command:        []string{"go", "test", "./..."},
+		Outcome:        "failed",
+		Classification: "new_regression",
+		DurationMS:     1234,
+		ExitCode:       &exitCode,
+		LogPath:        "/run/logs/unit-candidate.log",
+		Detail:         "test package failed",
+	}
+	if err := s.SaveVerificationResult(result); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveVerificationResult(store.VerificationResult{
+		RunID: "verify-run", CheckName: "unit", Phase: "base", SHA: "base-sha",
+		Command: []string{"go", "test", "./..."}, Outcome: "failed", DurationMS: 900,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ListVerificationResults("verify-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("verification results=%+v, want candidate and base", got)
+	}
+	if got[0].Phase != "base" || got[0].SHA != "base-sha" || got[0].ExitCode != nil {
+		t.Fatalf("base result=%+v", got[0])
+	}
+	if got[1].Phase != "candidate" || got[1].SHA != result.SHA || !reflect.DeepEqual(got[1].Command, result.Command) || got[1].Outcome != result.Outcome || got[1].Classification != result.Classification || got[1].DurationMS != result.DurationMS || got[1].ExitCode == nil || *got[1].ExitCode != exitCode || got[1].LogPath != result.LogPath || got[1].Detail != result.Detail {
+		t.Fatalf("candidate result=%+v, want %+v", got[1], result)
+	}
+
+	diff := store.VerificationDiff{
+		RunID: "verify-run", BaseSHA: "base-sha", CandidateSHA: "candidate-sha", Available: true, Detail: "diff inspected",
+		ChangedPaths: []string{"internal/auth/token.go", "internal/auth/token_test.go"},
+		TestPaths:    []string{"internal/auth/token_test.go"}, ProtectedPaths: []string{"internal/auth/token.go"},
+		ChangedFiles: 2, ChangedLines: 10, MaxChangedFiles: 5, MaxDiffLines: 20, ProtectedViolation: true,
+	}
+	if err := s.SaveVerificationDiff(diff); err != nil {
+		t.Fatal(err)
+	}
+	gotDiff, err := s.GetVerificationDiff("verify-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotDiff.RunID != diff.RunID || gotDiff.BaseSHA != diff.BaseSHA || gotDiff.CandidateSHA != diff.CandidateSHA || !gotDiff.Available || gotDiff.Detail != diff.Detail || !reflect.DeepEqual(gotDiff.ChangedPaths, diff.ChangedPaths) || !reflect.DeepEqual(gotDiff.TestPaths, diff.TestPaths) || !reflect.DeepEqual(gotDiff.ProtectedPaths, diff.ProtectedPaths) || gotDiff.ChangedFiles != diff.ChangedFiles || gotDiff.ChangedLines != diff.ChangedLines || !gotDiff.ProtectedViolation {
+		t.Fatalf("verification diff=%+v, want %+v", gotDiff, diff)
 	}
 }
 
