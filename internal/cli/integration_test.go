@@ -1121,6 +1121,10 @@ if [ "$1" = "pr" ] && [ "$2" = "create" ]; then
   echo 'https://github.com/acme/widget/pull/42'
   exit 0
 fi
+if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
+  echo "{\"headRefOid\":\"$(git rev-parse HEAD)\"}"
+  exit 0
+fi
 echo "unexpected gh invocation: $*" >&2
 exit 98
 `

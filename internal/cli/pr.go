@@ -86,18 +86,29 @@ func newPROpenCommand(out, errOut io.Writer, runner ghRunner) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			prURL := existingURL
 			if found {
-				fmt.Fprintf(out, "pr: %s\n", existingURL)
-				return nil
+			} else {
+				prURL, err = createPR(cmd.Context(), runner, cwd, ownerRepo, branch, issueNumber)
+				if err != nil {
+					return err
+				}
 			}
-
-			createdURL, err := createPR(cmd.Context(), runner, cwd, ownerRepo, branch, issueNumber)
+			if prURL == "" {
+				return fmt.Errorf("pull request command returned no URL; cannot verify delivered head")
+			}
+			local, err := gogit.PlainOpen(cwd)
 			if err != nil {
 				return err
 			}
-			if createdURL != "" {
-				fmt.Fprintf(out, "pr: %s\n", createdURL)
+			head, err := local.Head()
+			if err != nil {
+				return fmt.Errorf("read local candidate HEAD: %w", err)
 			}
+			if err := verifyPRHead(cmd.Context(), runner, cwd, ownerRepo, prURL, head.Hash().String()); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "pr: %s\n", prURL)
 			return nil
 		},
 	}
@@ -110,6 +121,33 @@ func newPROpenCommand(out, errOut io.Writer, runner ghRunner) *cobra.Command {
 
 type ghPRListItem struct {
 	URL string `json:"url"`
+}
+
+type ghPRHead struct {
+	HeadRefOID string `json:"headRefOid"`
+}
+
+func verifyPRHead(ctx context.Context, runner ghRunner, cwd, ownerRepo, prURL, expected string) error {
+	args := []string{"pr", "view", prURL}
+	if ownerRepo != "" {
+		args = append(args, "-R", ownerRepo)
+	}
+	args = append(args, "--json", "headRefOid")
+	out, err := runner.Run(ctx, cwd, args...)
+	if err != nil {
+		return fmt.Errorf("verify pull request head: %w", err)
+	}
+	var view ghPRHead
+	if err := json.Unmarshal(out, &view); err != nil {
+		return fmt.Errorf("parse pull request head: %w", err)
+	}
+	if view.HeadRefOID == "" {
+		return fmt.Errorf("pull request %s returned no head SHA", prURL)
+	}
+	if view.HeadRefOID != expected {
+		return fmt.Errorf("pull request %s head is %s, expected candidate %s", prURL, view.HeadRefOID, expected)
+	}
+	return nil
 }
 
 func findExistingOpenPR(ctx context.Context, runner ghRunner, cwd, ownerRepo, branch string) (string, bool, error) {

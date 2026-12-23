@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 func TestPROpenExistingPRSkipsCreate(t *testing.T) {
@@ -29,12 +34,15 @@ func TestPROpenExistingPRSkipsCreate(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("Execute error: %v", err)
 	}
-	if len(runner.calls) != 1 {
-		t.Fatalf("calls=%d want 1", len(runner.calls))
+	if len(runner.calls) != 2 {
+		t.Fatalf("calls=%d want 2", len(runner.calls))
 	}
 	want := []string{"pr", "list", "--head", "shuttle/issue-42", "--state", "open", "-R", "acme/widget", "--json", "url"}
 	if !reflect.DeepEqual(runner.calls[0], want) {
 		t.Fatalf("call[0]=%v want %v", runner.calls[0], want)
+	}
+	if !reflect.DeepEqual(runner.calls[1], []string{"pr", "view", "https://github.com/acme/widget/pull/11", "-R", "acme/widget", "--json", "headRefOid"}) {
+		t.Fatalf("call[1]=%v", runner.calls[1])
 	}
 	if got := out.String(); got != "pr: https://github.com/acme/widget/pull/11\n" {
 		t.Fatalf("out=%q", got)
@@ -59,8 +67,8 @@ func TestPROpenCreatesWhenNoExistingPR(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("Execute error: %v", err)
 	}
-	if len(runner.calls) != 2 {
-		t.Fatalf("calls=%d want 2", len(runner.calls))
+	if len(runner.calls) != 3 {
+		t.Fatalf("calls=%d want 3", len(runner.calls))
 	}
 	wantList := []string{"pr", "list", "--head", "shuttle/issue-42", "--state", "open", "-R", "acme/widget", "--json", "url"}
 	wantCreate := []string{"pr", "create", "--head", "shuttle/issue-42", "-R", "acme/widget", "--fill"}
@@ -69,6 +77,9 @@ func TestPROpenCreatesWhenNoExistingPR(t *testing.T) {
 	}
 	if !reflect.DeepEqual(runner.calls[1], wantCreate) {
 		t.Fatalf("call[1]=%v want %v", runner.calls[1], wantCreate)
+	}
+	if !reflect.DeepEqual(runner.calls[2], []string{"pr", "view", "https://github.com/acme/widget/pull/12", "-R", "acme/widget", "--json", "headRefOid"}) {
+		t.Fatalf("call[2]=%v", runner.calls[2])
 	}
 	if got := out.String(); got != "pr: https://github.com/acme/widget/pull/12\n" {
 		t.Fatalf("out=%q", got)
@@ -120,8 +131,8 @@ func TestPROpenWithIssueUsesIssueTitleAndClosesBody(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("Execute error: %v", err)
 	}
-	if len(runner.calls) != 3 {
-		t.Fatalf("calls=%d want 3", len(runner.calls))
+	if len(runner.calls) != 4 {
+		t.Fatalf("calls=%d want 4", len(runner.calls))
 	}
 	wantList := []string{"pr", "list", "--head", "shuttle/issue-42", "--state", "open", "-R", "acme/widget", "--json", "url"}
 	wantIssue := []string{"issue", "view", "42", "-R", "acme/widget", "--json", "title"}
@@ -140,6 +151,17 @@ func TestPROpenWithIssueUsesIssueTitleAndClosesBody(t *testing.T) {
 	}
 	if !reflect.DeepEqual(runner.calls[2], wantCreate) {
 		t.Fatalf("call[2]=%v want %v", runner.calls[2], wantCreate)
+	}
+	if !reflect.DeepEqual(runner.calls[3], []string{"pr", "view", "https://github.com/acme/widget/pull/13", "-R", "acme/widget", "--json", "headRefOid"}) {
+		t.Fatalf("call[3]=%v", runner.calls[3])
+	}
+}
+
+func TestVerifyPRHeadRejectsDrift(t *testing.T) {
+	runner := fixedGHRunner(`{"headRefOid":"delivered"}`)
+	err := verifyPRHead(context.Background(), runner, "/repo", "acme/widget", "https://github.com/acme/widget/pull/12", "candidate")
+	if err == nil || !strings.Contains(err.Error(), "expected candidate candidate") {
+		t.Fatalf("verifyPRHead() = %v, want mismatch", err)
 	}
 }
 
@@ -161,8 +183,23 @@ type fakeGHRunner struct {
 	replies []ghReply
 }
 
-func (f *fakeGHRunner) Run(_ context.Context, _ string, args ...string) ([]byte, error) {
+type fixedGHRunner string
+
+func (f fixedGHRunner) Run(context.Context, string, ...string) ([]byte, error) { return []byte(f), nil }
+
+func (f *fakeGHRunner) Run(_ context.Context, cwd string, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, append([]string(nil), args...))
+	if len(args) >= 2 && args[0] == "pr" && args[1] == "view" {
+		repository, err := gogit.PlainOpen(cwd)
+		if err != nil {
+			return nil, err
+		}
+		head, err := repository.Head()
+		if err != nil {
+			return nil, err
+		}
+		return []byte(fmt.Sprintf(`{"headRefOid":%q}`, head.Hash().String())), nil
+	}
 	if len(f.calls) > len(f.replies) {
 		return nil, errors.New("unexpected gh call")
 	}
@@ -178,6 +215,19 @@ func initRepoWithOriginURL(t *testing.T, dir, originURL string) {
 	}
 	if _, err := repository.CreateRemote(&config.RemoteConfig{Name: "origin", URLs: []string{originURL}}); err != nil {
 		t.Fatalf("CreateRemote: %v", err)
+	}
+	wt, err := repository.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "seed"), []byte("seed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.Add("seed"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.Commit("seed", &gogit.CommitOptions{Author: &object.Signature{Name: "test", Email: "test@example.com", When: time.Now()}}); err != nil {
+		t.Fatal(err)
 	}
 }
 
