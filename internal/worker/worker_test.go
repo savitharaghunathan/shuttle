@@ -1,6 +1,7 @@
 package worker_test
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -52,6 +53,30 @@ func TestShellExecuteReportsCommandFailure(t *testing.T) {
 	}
 	if !strings.Contains(res.Summary, "nope") {
 		t.Fatalf("Summary = %q, want command output", res.Summary)
+	}
+}
+
+func TestShellSummaryIsBoundedWhileLogAndLiveOutputRemainComplete(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "large.log")
+	var live bytes.Buffer
+	result, err := worker.NewShellWorker(config.WorkerPreset{}).Execute(context.Background(), worker.Request{
+		StageID: "large-output",
+		Command: []string{"sh", "-c", "i=0; while [ $i -lt 20000 ]; do printf 1234567890; i=$((i+1)); done"},
+		LogPath: logPath,
+		Output:  &live,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Summary) > worker.MaxWorkerSummaryBytes || !strings.Contains(result.Summary, "[worker output truncated; full output is in the stage log]") {
+		t.Fatalf("summary length=%d missing truncation marker", len(result.Summary))
+	}
+	log, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(log) != 200_000 || live.Len() != len(log) {
+		t.Fatalf("log bytes=%d live bytes=%d, want full 200000 byte output", len(log), live.Len())
 	}
 }
 

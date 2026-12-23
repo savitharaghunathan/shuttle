@@ -150,14 +150,5 @@ func readArtifactFile(runDir, name string) ([]byte, bool, error) {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return nil, false, fmt.Errorf("artifact path escapes artifacts dir")
 	}
-	data, err := os.ReadFile(realFile)
-	if err != nil {
-		return nil, false, err
-	}
-	truncated := false
-	if len(data) > MaxLogBytes {
-		data = data[len(data)-MaxLogBytes:]
-		truncated = true
-	}
-	return data, truncated, nil
+	return readFileTail(realFile, MaxLogBytes)
 }

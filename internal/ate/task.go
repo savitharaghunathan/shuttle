@@ -37,6 +37,9 @@ type TaskClient struct {
 	HTTPClient *http.Client
 }
 
+// MaxTaskResponseBytes bounds response memory from remote task actors.
+const MaxTaskResponseBytes = 1 << 20
+
 // RunTask POSTs /v1/tasks and streams the response body to log while decoding JSON.
 func (c *TaskClient) RunTask(ctx context.Context, actor string, req TaskRequest, log io.Writer) (TaskResponse, error) {
 	var out TaskResponse
@@ -71,10 +74,13 @@ func (c *TaskClient) RunTask(ctx context.Context, actor string, req TaskRequest,
 		if err != nil {
 			return out, fmt.Errorf("post task: %w", err)
 		}
-		data, err = io.ReadAll(resp.Body)
+		data, err = io.ReadAll(io.LimitReader(resp.Body, MaxTaskResponseBytes+1))
 		resp.Body.Close()
 		if err != nil {
 			return out, fmt.Errorf("read task response: %w", err)
+		}
+		if len(data) > MaxTaskResponseBytes {
+			return out, fmt.Errorf("task response exceeds %d bytes", MaxTaskResponseBytes)
 		}
 		statusCode = resp.StatusCode
 		if IsResumeParkingHTTP(statusCode, data) {

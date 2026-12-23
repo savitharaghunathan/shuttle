@@ -54,6 +54,40 @@ func TestRunTaskHTTPError(t *testing.T) {
 	}
 }
 
+func TestRunTaskRejectsOversizedSuccessResponseBeforeLogging(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, strings.Repeat("x", ate.MaxTaskResponseBytes+1))
+	}))
+	defer srv.Close()
+	client := &ate.TaskClient{BaseURL: srv.URL, Atespace: "shuttle", HTTPClient: srv.Client()}
+	var log strings.Builder
+	_, err := client.RunTask(context.Background(), "a", ate.TaskRequest{Branch: "b", RepoURL: "u"}, &log)
+	if err == nil || !strings.Contains(err.Error(), "task response exceeds") {
+		t.Fatalf("RunTask error=%v, want oversized response error", err)
+	}
+	if log.Len() != 0 {
+		t.Fatalf("oversized response was logged: %d bytes", log.Len())
+	}
+}
+
+func TestRunTaskRejectsOversizedResumeResponseWithoutRetry(t *testing.T) {
+	attempts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, "actor is still resuming, retry\n"+strings.Repeat("x", ate.MaxTaskResponseBytes+1))
+	}))
+	defer srv.Close()
+	client := &ate.TaskClient{BaseURL: srv.URL, Atespace: "shuttle", HTTPClient: srv.Client()}
+	_, err := client.RunTask(context.Background(), "a", ate.TaskRequest{Branch: "b", RepoURL: "u"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "task response exceeds") {
+		t.Fatalf("RunTask error=%v, want oversized response error", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("attempts=%d, want oversized response rejected without retry", attempts)
+	}
+}
+
 func TestRunTaskRetriesResumeParking503(t *testing.T) {
 	n := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

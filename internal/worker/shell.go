@@ -16,6 +16,11 @@ type ShellWorker struct {
 	preset config.WorkerPreset
 }
 
+// MaxWorkerSummaryBytes caps the in-memory result summary while full output remains in logs.
+const MaxWorkerSummaryBytes = 128 * 1024
+
+const workerSummaryTruncationMarker = "\n[worker output truncated; full output is in the stage log]\n"
+
 func NewShellWorker(preset config.WorkerPreset) *ShellWorker {
 	return &ShellWorker{preset: preset}
 }
@@ -79,8 +84,8 @@ func runArgv(ctx context.Context, req Request, argv []string) (Result, error) {
 		cmd.Env = mergeProcessEnv(req.Env)
 	}
 
-	var buf bytes.Buffer
-	writers := []io.Writer{&buf}
+	buf := &boundedSummary{limit: MaxWorkerSummaryBytes}
+	writers := []io.Writer{buf}
 	if req.LogPath != "" {
 		if f, err := os.Create(req.LogPath); err == nil {
 			defer f.Close()
@@ -128,4 +133,31 @@ func runArgv(ctx context.Context, req Request, argv []string) (Result, error) {
 		return result, nil
 	}
 	return result, err
+}
+
+type boundedSummary struct {
+	buffer  bytes.Buffer
+	limit   int
+	dropped bool
+}
+
+func (s *boundedSummary) Write(data []byte) (int, error) {
+	room := s.limit - len(workerSummaryTruncationMarker) - s.buffer.Len()
+	if room > len(data) {
+		room = len(data)
+	}
+	if room > 0 {
+		_, _ = s.buffer.Write(data[:room])
+	}
+	if room < len(data) {
+		s.dropped = true
+	}
+	return len(data), nil
+}
+
+func (s *boundedSummary) String() string {
+	if s.dropped {
+		return s.buffer.String() + workerSummaryTruncationMarker
+	}
+	return s.buffer.String()
 }

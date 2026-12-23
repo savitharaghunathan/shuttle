@@ -84,3 +84,35 @@ func TestReadStageLogTailAndCap(t *testing.T) {
 		t.Fatalf("cap len=%d trunc=%v err=%v", len(body), trunc, err)
 	}
 }
+
+func TestReadFileTailReadsOnlyCappedSuffix(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "large.log")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fileSize = int64(128 << 20)
+	if err := f.Truncate(fileSize); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	tail := []byte("meaningful tail")
+	if _, err := f.WriteAt(tail, fileSize-int64(len(tail))); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	body, truncated, err := readFileTail(path, MaxLogBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !truncated || len(body) != MaxLogBytes {
+		t.Fatalf("len=%d truncated=%v, want %d and true", len(body), truncated, MaxLogBytes)
+	}
+	if got := string(body[len(body)-len(tail):]); got != string(tail) {
+		t.Fatalf("suffix=%q want %q", got, tail)
+	}
+}
