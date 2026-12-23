@@ -54,6 +54,51 @@ func stageMap(t *testing.T, eng *Engine, runID string) map[string]store.StageRun
 	return m
 }
 
+func TestStartRunRejectsMissingWorkerBeforePersistingRun(t *testing.T) {
+	eng, dir := newTestEngine(t, nil)
+	_, err := eng.StartRun(context.Background(), StartParams{
+		TemplateID: "missing-worker",
+		Pipeline:   &Pipeline{ID: "missing-worker", Stages: []Stage{{ID: "implement", Worker: "not-configured"}}},
+		CWD:        dir,
+	})
+	if err == nil || !strings.Contains(err.Error(), `worker "not-configured" is not configured`) {
+		t.Fatalf("StartRun() error = %v, want missing worker error", err)
+	}
+	runs, err := eng.Store.ListRuns(store.ListRunsOpts{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("persisted %d runs after rejected start", len(runs))
+	}
+}
+
+func TestFailRunPersistsDriverCause(t *testing.T) {
+	eng, dir := newTestEngine(t, nil)
+	runID, err := eng.StartRun(context.Background(), StartParams{
+		TemplateID: "driver-failure",
+		Pipeline:   &Pipeline{ID: "driver-failure", Stages: []Stage{{ID: "work", Worker: "fake"}}},
+		CWD:        dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.FailRun(runID, "driver exploded"); err != nil {
+		t.Fatal(err)
+	}
+	run, err := eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != store.RunStatusFailed {
+		t.Fatalf("run status=%q want failed", run.Status)
+	}
+	stage := stageMap(t, eng, runID)["work"]
+	if stage.Status != store.StageStatusFailed || stage.Summary == nil || *stage.Summary != "driver exploded" {
+		t.Fatalf("failed stage = %+v", stage)
+	}
+}
+
 // Step 1 + 2: linear pipeline with three stages, all succeed via FakeWorker.
 func TestLinearSuccess(t *testing.T) {
 	eng, dir := newTestEngine(t, map[string]worker.Result{

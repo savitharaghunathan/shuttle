@@ -131,10 +131,8 @@ func newRunCommand(out, errOut io.Writer) *cobra.Command {
 			}
 			fmt.Fprintln(out)
 			app.engine.Progress = out
-			if err := app.engine.RunUntilBlockOrDone(cmd.Context(), runID); err != nil {
-				return err
-			}
-			return printRun(out, app.store, runID, printRunOpts{hints: true})
+			driveErr := app.engine.RunUntilBlockOrDone(cmd.Context(), runID)
+			return printExecutionResult(out, app.store, runID, printRunOpts{hints: true}, driveErr)
 		},
 	}
 	cmd.Flags().StringVarP(&templateID, "template", "t", "", "template id (pr-factory, pr-factory-headless, sdlc, sdlc-headless)")
@@ -282,10 +280,8 @@ func newApproveCommand(out io.Writer) *cobra.Command {
 			}
 			fmt.Fprintf(out, "approved: %s %s\n\n", runID, stageID)
 			app.engine.Progress = out
-			if err := app.engine.RunUntilBlockOrDone(cmd.Context(), runID); err != nil {
-				return err
-			}
-			return printRun(out, app.store, runID, printRunOpts{hints: true})
+			driveErr := app.engine.RunUntilBlockOrDone(cmd.Context(), runID)
+			return printExecutionResult(out, app.store, runID, printRunOpts{hints: true}, driveErr)
 		},
 	}
 	cmd.Flags().StringVarP(&message, "message", "m", "approved", "approval message")
@@ -657,6 +653,23 @@ func printRun(out io.Writer, s *store.Store, runID string, opts printRunOpts) er
 		printGateHints(out, run, stages)
 	}
 	return nil
+}
+
+func printExecutionResult(out io.Writer, s *store.Store, runID string, opts printRunOpts, driveErr error) error {
+	if err := printRun(out, s, runID, opts); err != nil {
+		return err
+	}
+	run, err := s.GetRun(runID)
+	if err != nil {
+		return err
+	}
+	switch run.Status {
+	case store.RunStatusFailed:
+		return fmt.Errorf("run %s failed; inspect shuttle status/logs for the recorded cause", runID)
+	case store.RunStatusCancelled:
+		return fmt.Errorf("run %s was cancelled", runID)
+	}
+	return driveErr
 }
 
 func printRunMetadata(out io.Writer, s *store.Store, run store.Run) {

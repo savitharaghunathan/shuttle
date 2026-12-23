@@ -74,6 +74,20 @@ func TestRunCommitStatePersists(t *testing.T) {
 	}
 }
 
+func TestCreateRunAndStageRunsIsAtomic(t *testing.T) {
+	s := openTempStore(t)
+	err := s.CreateRunAndStageRuns(store.Run{ID: "atomic", TemplateID: "t", Status: store.RunStatusRunning}, []store.StageRun{
+		{ID: "one", RunID: "atomic", StageID: "same"},
+		{ID: "two", RunID: "atomic", StageID: "same"},
+	})
+	if err == nil {
+		t.Fatal("CreateRunAndStageRuns() succeeded with duplicate stage IDs")
+	}
+	if _, err := s.GetRun("atomic"); err == nil {
+		t.Fatal("run was persisted despite stage creation failure")
+	}
+}
+
 func TestStageRunsInsertUpdateAndListWaitingApproval(t *testing.T) {
 	s := openTempStore(t)
 	createRun(t, s, "run-1")

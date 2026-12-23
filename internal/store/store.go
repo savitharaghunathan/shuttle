@@ -187,6 +187,45 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	return nil
 }
 
+func (s *Store) CreateRunAndStageRuns(run Run, stages []StageRun) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin create run: %w", err)
+	}
+	defer tx.Rollback()
+	now := time.Now().UTC()
+	if run.CreatedAt.IsZero() {
+		run.CreatedAt = now
+	}
+	if run.UpdatedAt.IsZero() {
+		run.UpdatedAt = now
+	}
+	remote := 0
+	if run.Remote {
+		remote = 1
+	}
+	_, err = tx.Exec(`INSERT INTO runs (id, template_id, status, cwd, run_dir, agent, model, issue_ref, parent_run_id, remote, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		run.ID, run.TemplateID, string(run.Status), run.CWD, run.RunDir, run.Agent, run.Model, run.IssueRef, run.ParentRunID, remote,
+		run.BaseSHA, run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA, formatTime(run.CreatedAt), formatTime(run.UpdatedAt))
+	if err != nil {
+		return fmt.Errorf("create run %s: %w", run.ID, err)
+	}
+	stmt, err := tx.Prepare(`INSERT INTO stage_runs (id, run_id, stage_id, worker, status, attempt, retries, timeout_ms, summary, log_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("prepare create stage runs: %w", err)
+	}
+	defer stmt.Close()
+	for _, stage := range stages {
+		if _, err := stmt.Exec(stage.ID, stage.RunID, stage.StageID, stage.Worker, string(stage.Status), stage.Attempt, stage.Retries, stage.TimeoutMS, stage.Summary, stage.LogPath); err != nil {
+			return fmt.Errorf("create stage run %s: %w", stage.ID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit run creation: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) GetRun(id string) (Run, error) {
 	row := s.db.QueryRow(`
 SELECT id, template_id, status, cwd, run_dir, agent, model, issue_ref, parent_run_id, remote, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at

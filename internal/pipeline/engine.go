@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -160,6 +161,9 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 	if err := rejectNonProductionShip(p.TemplateID, pl); err != nil {
 		return "", err
 	}
+	if err := e.validateStartWorkers(pl, p.Remote); err != nil {
+		return "", err
+	}
 
 	resolvedAgent := p.Agent
 	if resolvedAgent == "" {
@@ -189,22 +193,6 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 		return pr.IssueRef, pr.ID, pr.ParentRunID, nil
 	}); err == nil {
 		startWarnings = append(startWarnings, gitPreflight(p.CWD, branch)...)
-	}
-
-	if err := e.Store.CreateRun(store.Run{
-		ID:          runID,
-		TemplateID:  p.TemplateID,
-		Status:      store.RunStatusRunning,
-		CWD:         p.CWD,
-		RunDir:      runDir,
-		Agent:       resolvedAgent,
-		Model:       p.Model,
-		IssueRef:    p.IssueRef,
-		ParentRunID: p.ParentRunID,
-		Remote:      p.Remote,
-		BaseSHA:     baseSHA,
-	}); err != nil {
-		return "", fmt.Errorf("create run: %w", err)
 	}
 
 	var stageRuns []store.StageRun
@@ -237,8 +225,12 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 		})
 	}
 
-	if err := e.Store.CreateStageRuns(stageRuns); err != nil {
-		return "", fmt.Errorf("create stage runs: %w", err)
+	if err := e.Store.CreateRunAndStageRuns(store.Run{
+		ID: runID, TemplateID: p.TemplateID, Status: store.RunStatusRunning,
+		CWD: p.CWD, RunDir: runDir, Agent: resolvedAgent, Model: p.Model,
+		IssueRef: p.IssueRef, ParentRunID: p.ParentRunID, Remote: p.Remote, BaseSHA: baseSHA,
+	}, stageRuns); err != nil {
+		return "", err
 	}
 
 	e.mu.Lock()
@@ -602,8 +594,12 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 		}
 
 		result, execErr := w.Execute(execCtx, req)
+		runCtxErr := runCtx.Err()
 		cancelExec()
 		runCancel()
+		if errors.Is(runCtxErr, context.Canceled) {
+			return true, context.Canceled
+		}
 
 		if execErr != nil || result.Status == worker.StatusFailed {
 			if sr.Attempt <= sr.Retries {
@@ -748,12 +744,38 @@ func (e *Engine) RunUntilBlockOrDone(ctx context.Context, runID string) error {
 	for {
 		done, err := e.Tick(ctx, runID)
 		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				_ = e.Cancel(runID)
+				return err
+			}
+			_ = e.FailRun(runID, err.Error())
 			return err
 		}
 		if done {
 			return nil
 		}
 	}
+}
+
+func (e *Engine) FailRun(runID, reason string) error {
+	stages, err := e.Store.GetStageRuns(runID)
+	if err != nil {
+		return err
+	}
+	for _, sr := range stages {
+		if sr.Status == store.StageStatusRunning || sr.Status == store.StageStatusReady {
+			sr.Status = store.StageStatusFailed
+			sr.Summary = &reason
+			if err := e.Store.UpdateStage(sr); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	if err := e.skipRemaining(runID); err != nil {
+		return err
+	}
+	return e.Store.UpdateRunStatus(runID, store.RunStatusFailed)
 }
 
 func (e *Engine) failStage(runID string, sr store.StageRun, reason string) (bool, error) {
@@ -770,6 +792,22 @@ func (e *Engine) failStage(runID string, sr store.StageRun, reason string) (bool
 		return false, err
 	}
 	return true, nil
+}
+
+func (e *Engine) validateStartWorkers(pl *Pipeline, remote bool) error {
+	for _, stage := range pl.Stages {
+		name := stage.Worker
+		if remote && stage.ReadOnly == false && (name == "claude" || name == "") {
+			continue
+		}
+		if name == "" || name == "manual" || name == "shell" || name == "intake" {
+			continue
+		}
+		if _, ok := e.Registry.Get(name); !ok {
+			return fmt.Errorf("worker %q is not configured for stage %s", name, stage.ID)
+		}
+	}
+	return nil
 }
 
 func (e *Engine) Approve(runID, stageID, message string) error {

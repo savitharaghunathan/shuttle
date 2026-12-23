@@ -116,6 +116,8 @@ shuttle retry <run-id> --force          # retry a succeeded run (sharp edge)
 - API resume/retry/approve default to async (poll or `?wait=1`); the CLI still waits for the full drive.
 - Stale logs/artifacts for reset stages are archived under `<run-dir>/.recovery/` (not deleted; not auto-pruned).
 
+Execution commands (`run`, `resume`, `retry`, and `approve`) print the final run status and return a nonzero process exit code when execution fails or is cancelled. A blocked run is a normal outcome while it waits for an approval gate; inspect `status` and use `approve` or `reject` to continue. API drives that fail asynchronously persist the failed stage and its reason in the run details, so poll `GET /v1/runs/{id}` rather than relying on server logs.
+
 ## Concurrency
 
 Single writer per `.shuttle/shuttle.db`. Do not run multiple Shuttle processes against the same work root concurrently.
