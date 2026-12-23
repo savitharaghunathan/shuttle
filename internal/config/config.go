@@ -18,7 +18,8 @@ type WorkerPreset struct {
 
 // StageConfig holds a stage-level command override.
 type StageConfig struct {
-	Command []string `yaml:"command,omitempty"`
+	Command         []string `yaml:"command,omitempty"`
+	AllowUnverified bool     `yaml:"allow_unverified,omitempty"`
 }
 
 // Config is the top-level shuttle.yaml configuration.

@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"fmt"
+	"path/filepath"
+	"strings"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -15,6 +17,7 @@ var (
 	verifyRemoteBranch      = VerifyRemoteBranch
 	getRemoteBranchCommit   = remoteBranchCommit
 	ensureCandidateCheckout = verifyCandidateCheckout
+	getHeadCommit           = currentHeadCommit
 )
 
 // VerifyRemoteBranch checks whether refs/heads/<branch> exists on the remote.
@@ -70,8 +73,16 @@ func checkoutVerifiedCandidate(cwd, branch, candidate string) error {
 	if err != nil {
 		return fmt.Errorf("inspect candidate worktree: %w", err)
 	}
-	if !status.IsClean() {
-		return fmt.Errorf("candidate worktree is dirty; commit or discard changes before verification")
+	for path, fileStatus := range status {
+		clean := fileStatus.Staging == gogit.Unmodified && fileStatus.Worktree == gogit.Unmodified
+		if clean {
+			continue
+		}
+		rel := filepath.ToSlash(path)
+		if strings.HasPrefix(rel, ".shuttle/") && fileStatus.Staging == gogit.Untracked && fileStatus.Worktree == gogit.Untracked {
+			continue
+		}
+		return fmt.Errorf("candidate worktree is dirty at %s; commit or discard changes before verification", path)
 	}
 	if err := w.Checkout(&gogit.CheckoutOptions{Hash: plumbing.NewHash(candidate)}); err != nil {
 		return fmt.Errorf("checkout candidate %s: %w", candidate, err)

@@ -199,7 +199,10 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 	}
 	baseSHA := ""
 	if isGitRepo(p.CWD) {
-		baseSHA, _ = currentHeadCommit(p.CWD)
+		baseSHA, err = getHeadCommit(p.CWD)
+		if err != nil {
+			return "", fmt.Errorf("read base commit: %w", err)
+		}
 	}
 
 	// Validate parent run exists (if provided) before creating the new run.
@@ -383,7 +386,7 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 				if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
 					return e.failStage(runID, sr, "candidate changed before approval: "+err.Error())
 				}
-				if run.CheckedSHA != run.CandidateSHA {
+				if run.CheckedSHA != run.CandidateSHA && !skippedTestStage(stages) {
 					return e.failStage(runID, sr, "candidate was not checked at its current commit")
 				}
 			}
@@ -475,16 +478,12 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
 				return e.failStage(runID, sr, "candidate changed before checks: "+err.Error())
 			}
-			run.CheckedSHA = run.CandidateSHA
-			if err := e.Store.UpdateRunCommits(runID, run); err != nil {
-				return false, err
-			}
 		}
 		if (sid == "ship" || sid == "open_pr") && run.CandidateSHA != "" {
 			if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
 				return e.failStage(runID, sr, "candidate changed before publication: "+err.Error())
 			}
-			if run.CheckedSHA != run.CandidateSHA || (run.ApprovedSHA != "" && run.ApprovedSHA != run.CandidateSHA) {
+			if (run.CheckedSHA != run.CandidateSHA && stageByID["test"].Status != store.StageStatusSkipped) || (run.ApprovedSHA != "" && run.ApprovedSHA != run.CandidateSHA) {
 				return e.failStage(runID, sr, "candidate checked or approved SHA does not match publication candidate")
 			}
 		}
@@ -545,10 +544,15 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			}
 			return true, nil
 		}
-		if sid == "test" && len(renderedCmd) == 0 {
-			msg := "verification skipped: test.command is not configured; set test.command in shuttle.yaml"
-			if strings.HasSuffix(run.TemplateID, "-headless") {
+		allowUnverified := e.Cfg.Test.AllowUnverified
+		legacyTrue := len(renderedCmd) == 1 && renderedCmd[0] == "true"
+		if sid == "test" && (len(renderedCmd) == 0 || legacyTrue) {
+			msg := "verification skipped: test.command is not configured or is the legacy true placeholder; set a real test.command in shuttle.yaml"
+			if strings.HasSuffix(run.TemplateID, "-headless") && !allowUnverified {
 				return e.failStage(runID, sr, "required verification is not configured; set test.command in shuttle.yaml before a headless run")
+			}
+			if allowUnverified {
+				msg = "verification skipped by test.allow_unverified: true (dry-run configuration)"
 			}
 			sr.Status = store.StageStatusSkipped
 			sr.Summary = &msg
@@ -634,7 +638,7 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			ReadOnly: stageDef != nil && stageDef.ReadOnly,
 			Output:   e.Progress,
 			LogPath:  filepath.Join(run.RunDir, "logs", sid+".log"),
-			Env:      shuttleStageEnv(run.RunDir, sid),
+			Env:      shuttleStageEnv(run.RunDir, sid, branch),
 			Branch:   branch,
 			RepoURL:  repoURL,
 		}
@@ -723,6 +727,12 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 					return e.failStage(runID, sr, "candidate changed during publication: "+err.Error())
 				}
 				run.DeliveredSHA = run.CandidateSHA
+				if err := e.Store.UpdateRunCommits(runID, run); err != nil {
+					return false, err
+				}
+			}
+			if sid == "test" && run.CandidateSHA != "" {
+				run.CheckedSHA = run.CandidateSHA
 				if err := e.Store.UpdateRunCommits(runID, run); err != nil {
 					return false, err
 				}
@@ -824,6 +834,15 @@ func (e *Engine) FailRun(runID, reason string) error {
 	return e.Store.UpdateRunStatus(runID, store.RunStatusFailed)
 }
 
+func skippedTestStage(stages []store.StageRun) bool {
+	for _, stage := range stages {
+		if stage.StageID == "test" && stage.Status == store.StageStatusSkipped {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Engine) failStage(runID string, sr store.StageRun, reason string) (bool, error) {
 	e.progressf("✗ stage %s failed: %s\n", sr.StageID, reason)
 	sr.Status = store.StageStatusFailed
@@ -891,7 +910,7 @@ func (e *Engine) Approve(runID, stageID, message string) error {
 			if err := verifyCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
 				return fmt.Errorf("cannot approve changed candidate: %w", err)
 			}
-			if run.CheckedSHA != run.CandidateSHA {
+			if run.CheckedSHA != run.CandidateSHA && !skippedTestStage(stages) {
 				return fmt.Errorf("cannot approve candidate %s: checked commit is %s", run.CandidateSHA, run.CheckedSHA)
 			}
 			run.ApprovedSHA = run.CandidateSHA

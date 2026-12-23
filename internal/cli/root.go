@@ -665,6 +665,15 @@ func printExecutionResult(out io.Writer, s *store.Store, runID string, opts prin
 	}
 	switch run.Status {
 	case store.RunStatusFailed:
+		stages, err := s.GetStageRuns(runID)
+		if err != nil {
+			return err
+		}
+		for _, stage := range stages {
+			if stage.Status == store.StageStatusFailed && stage.Summary != nil && strings.TrimSpace(*stage.Summary) != "" {
+				return fmt.Errorf("run %s failed at stage %s: %s", runID, stage.StageID, strings.TrimSpace(*stage.Summary))
+			}
+		}
 		return fmt.Errorf("run %s failed; inspect shuttle status/logs for the recorded cause", runID)
 	case store.RunStatusCancelled:
 		return fmt.Errorf("run %s was cancelled", runID)
