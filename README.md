@@ -27,6 +27,8 @@ shuttle run --issue https://github.com/org/repo/issues/42 \
 
 Imported repos live under `~/.shuttle/repos/<owner>/<name>` by default, or at any path you register with `--path` / `.`. Shuttle scaffolds `shuttle.yaml` on import (test command, `open_pr`, agent presets). Edit that file once per repo if needed.
 
+Shuttle records named verification checks and their results against pinned commits. Optional run budgets bound active execution, worker calls, repairs, and reported cost. Full SDLC runs can also opt into a bounded review-and-repair loop; it keeps a separate human delivery gate. See the [configuration guide](docs/guides/configuration.md).
+
 ## Guides
 
 - [Repos and auto-import](docs/guides/repos.md)

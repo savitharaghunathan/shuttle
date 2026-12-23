@@ -87,13 +87,13 @@ flowchart LR
         SYAML["shuttle.yaml<br/>workers, test, open_pr, ship, ate"]
         OVL["pipelines/*.yaml<br/>optional local overlays"]
         subgraph WorkRoot[".shuttle/ (work_root)"]
-            RUNDB[("shuttle.db<br/>runs | stage_runs | approvals")]
+                RUNDB[("shuttle.db<br/>runs | stage_runs | budgets | worker_attempts<br/>verification_results | review_results | approvals")]
             subgraph RunDir["runs/{run-id}/"]
                 SPEC["inputs/spec.md (frozen spec)"]
                 ART["artifacts/spec<br/>artifacts/{stage-id}/summary"]
                 LOGS["logs/{stage-id}.log"]
                 APPR["approvals/{stage-id}.md"]
-                REC[".recovery/{timestamp}/<br/>archived logs & artifacts on resume"]
+                REC[".recovery/{timestamp}/<br/>archived logs & artifacts on resume/repair"]
             end
         end
     end
@@ -184,11 +184,13 @@ flowchart LR
         S_DES -->|"ArtifactBodies.design"| S_IMP["implement<br/>(agent, mutating)<br/>branch: shuttle/issue-N"]
         S_IMP -->|"git push + summary"| S_TEST["test<br/>(worker: shell)"]
         S_IMP -.->|"ArtifactBodies.implement"| S_REV
-        S_TEST -->|"logs/test.log tail"| S_REV["review<br/>(agent, readonly, advisory)"]
+        S_TEST -->|"test output + candidate evidence"| S_REV["review<br/>(agent, readonly; optional bounded repair)"]
         S_REV --> S_GATE{"approve_ship<br/>(worker: manual)<br/>omitted in -headless"}
         S_GATE --> S_SHIP["ship<br/>(worker: shell)<br/>shuttle pr open"]
     end
 ```
+
+For SDLC runs, `review_repair.enabled` adds a structured review contract over the frozen task, implementation summary, exact base-to-candidate diff, and persisted verification evidence. Diff input is capped at 128 KiB; a missing or truncated diff cannot pass automatically. A `request_changes` verdict may reset implement, test, and review for up to two repair cycles. Prior stage artifacts are archived and the changed candidate must pass checks again. Invalid output, repeated findings, and exhausted repairs wait for a human. Automated review never approves the separate `approve_ship` gate.
 
 ---
 
@@ -233,6 +235,10 @@ stateDiagram-v2
     running --> failed: Retries exhausted or compliance error
     running --> cancelled: Run cancelled
 ```
+
+### Verification and Run Budgets
+
+Named verification checks persist their command, base/candidate SHA, duration, outcome, exit status, and log reference. Optional baseline comparison distinguishes pre-existing failures from new regressions. The run store also records cumulative worker active time, invocation and repair counts, approval wait, and reported usage; approval time does not count as active execution. Workers without supported usage reporting leave cost explicitly unknown.
 
 ---
 
