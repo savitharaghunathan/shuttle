@@ -71,6 +71,7 @@ func runArgv(ctx context.Context, req Request, argv []string) (Result, error) {
 	}
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	configureProcessTree(cmd)
 	cmd.Dir = req.WorkDir
 	if req.Sandbox {
 		cmd.Env = sandboxProcessEnv(req.Env)
