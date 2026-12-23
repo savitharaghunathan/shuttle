@@ -451,7 +451,7 @@ func (a *appContext) enableRemote(ctx context.Context, cwd string) error {
 		return err
 	}
 	a.ateClient = client
-	a.engine.Registry = reg
+	a.engine.SetRemoteRegistry(reg)
 	return nil
 }
 

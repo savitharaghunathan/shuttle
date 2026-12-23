@@ -36,9 +36,10 @@ type StartParams struct {
 }
 
 type Engine struct {
-	Store    *store.Store
-	Registry *worker.Registry
-	Cfg      *config.Config
+	Store          *store.Store
+	Registry       *worker.Registry
+	RemoteRegistry *worker.Registry
+	Cfg            *config.Config
 
 	// TemplateLoader resolves a template ID to its Pipeline definition.
 	// Set by the CLI layer to templates.Get to avoid import cycles.
@@ -76,6 +77,22 @@ func NewEngine(s *store.Store, reg *worker.Registry, cfg *config.Config) *Engine
 		cancels:      make(map[string]context.CancelFunc),
 		startWarn:    make(map[string][]string),
 	}
+}
+
+func (e *Engine) SetRemoteRegistry(reg *worker.Registry) {
+	e.mu.Lock()
+	e.RemoteRegistry = reg
+	e.mu.Unlock()
+}
+
+func (e *Engine) registryForRun(remote bool) *worker.Registry {
+	if !remote {
+		return e.Registry
+	}
+	e.mu.Lock()
+	reg := e.RemoteRegistry
+	e.mu.Unlock()
+	return reg
 }
 
 // EnsurePipeline reloads the pipeline definition into memory if a fresh Engine
@@ -158,6 +175,17 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 
 	// Resolve pipeline defaults and the resolved agent before persisting the run.
 	pl := e.applyDefaults(p.Pipeline, p.Agent)
+	if p.Remote {
+		for i, stage := range p.Pipeline.Stages {
+			if stage.Worker == "" {
+				pl.Stages[i].Worker = worker.RemoteAgent
+				continue
+			}
+			if stage.Worker != worker.RemoteAgent && stage.Worker != "shell" && stage.Worker != "exec" && stage.Worker != "intake" && stage.Worker != "manual" {
+				return "", fmt.Errorf("remote mode does not support configured worker %q on stage %s", stage.Worker, stage.ID)
+			}
+		}
+	}
 	if err := rejectNonProductionShip(p.TemplateID, pl); err != nil {
 		return "", err
 	}
@@ -532,7 +560,11 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			continue
 		}
 
-		w, ok := e.Registry.Get(sr.Worker)
+		reg := e.registryForRun(opts.Remote)
+		if reg == nil {
+			return false, fmt.Errorf("remote worker registry is not configured for run %s", runID)
+		}
+		w, ok := reg.Get(sr.Worker)
 		if !ok {
 			return false, fmt.Errorf("worker %q not registered", sr.Worker)
 		}
@@ -811,13 +843,17 @@ func (e *Engine) failStage(runID string, sr store.StageRun, reason string) (bool
 func (e *Engine) validateStartWorkers(pl *Pipeline, remote bool) error {
 	for _, stage := range pl.Stages {
 		name := stage.Worker
-		if remote && stage.ReadOnly == false && (name == "claude" || name == "") {
-			continue
-		}
 		if name == "" || name == "manual" || name == "shell" || name == "intake" {
 			continue
 		}
-		if _, ok := e.Registry.Get(name); !ok {
+		if remote && name != worker.RemoteAgent {
+			return fmt.Errorf("remote mode supports agent worker %q only (stage %s uses %q)", worker.RemoteAgent, stage.ID, name)
+		}
+		reg := e.registryForRun(remote)
+		if reg == nil {
+			return fmt.Errorf("remote worker registry is not configured")
+		}
+		if _, ok := reg.Get(name); !ok {
 			return fmt.Errorf("worker %q is not configured for stage %s", name, stage.ID)
 		}
 	}

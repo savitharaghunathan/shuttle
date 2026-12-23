@@ -136,6 +136,107 @@ func TestUnconfiguredTestIsSkippedForGatedRunAndFailsHeadlessRun(t *testing.T) {
 	}
 }
 
+func TestWorkerRegistrySelectedPerRun(t *testing.T) {
+	eng, dir := newTestEngine(t, nil)
+	eng.Cfg.DefaultWorker = worker.RemoteAgent
+	eng.Cfg.Ate.Endpoint = "localhost:8443"
+	eng.Cfg.Ate.Atespace = "shuttle"
+	eng.Cfg.Ate.ActorTemplate = "claude"
+	eng.Cfg.Ate.TaskURL = "http://localhost:8000"
+	local := worker.NewRegistry(nil)
+	local.Register(worker.RemoteAgent, workertest.NewFakeWorker(map[string]worker.Result{"agent": {Status: worker.StatusSucceeded, Summary: "local"}, "review": {Status: worker.StatusSucceeded, Summary: "local"}}))
+	remote := worker.NewRegistry(nil)
+	remote.Register(worker.RemoteAgent, workertest.NewFakeWorker(map[string]worker.Result{"agent": {Status: worker.StatusSucceeded, Summary: "remote"}, "review": {Status: worker.StatusSucceeded, Summary: "remote"}}))
+	eng.Registry = local
+	eng.SetRemoteRegistry(remote)
+	origOriginRemoteURL := originRemoteURL
+	originRemoteURL = func(string) (string, error) { return "https://github.com/acme/demo.git", nil }
+	t.Cleanup(func() { originRemoteURL = origOriginRemoteURL })
+	pl := &Pipeline{ID: "route-test", Stages: []Stage{{ID: "agent"}, {ID: "review", ReadOnly: true, DependsOn: []string{"agent"}}}}
+
+	for _, tc := range []struct {
+		remote bool
+		want   string
+	}{{false, "local"}, {true, "remote"}, {false, "local"}} {
+		runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: "route-test", Pipeline: pl, CWD: dir, Remote: tc.remote})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+			t.Fatal(err)
+		}
+		stages := stageMap(t, eng, runID)
+		for _, id := range []string{"agent", "review"} {
+			stage := stages[id]
+			if stage.Summary == nil || *stage.Summary != tc.want {
+				got := "<nil>"
+				if stage.Summary != nil {
+					got = *stage.Summary
+				}
+				t.Fatalf("remote=%v stage=%s summary=%q want %q", tc.remote, id, got, tc.want)
+			}
+		}
+	}
+}
+
+type routingWorker struct {
+	label   string
+	entered chan<- string
+	release <-chan struct{}
+}
+
+func (w routingWorker) Name() string { return w.label }
+func (w routingWorker) Execute(ctx context.Context, _ worker.Request) (worker.Result, error) {
+	w.entered <- w.label
+	select {
+	case <-w.release:
+		return worker.Result{Status: worker.StatusSucceeded, Summary: w.label}, nil
+	case <-ctx.Done():
+		return worker.Result{Status: worker.StatusFailed}, ctx.Err()
+	}
+}
+
+func TestConcurrentLocalAndRemoteRunsUseTheirOwnRegistries(t *testing.T) {
+	eng, dir := newTestEngine(t, nil)
+	eng.Cfg.DefaultWorker = worker.RemoteAgent
+	eng.Cfg.Ate.Endpoint, eng.Cfg.Ate.Atespace, eng.Cfg.Ate.ActorTemplate, eng.Cfg.Ate.TaskURL = "localhost:8443", "shuttle", "claude", "http://localhost:8000"
+	entered := make(chan string, 2)
+	release := make(chan struct{})
+	local, remote := worker.NewRegistry(nil), worker.NewRegistry(nil)
+	local.Register(worker.RemoteAgent, routingWorker{label: "local", entered: entered, release: release})
+	remote.Register(worker.RemoteAgent, routingWorker{label: "remote", entered: entered, release: release})
+	eng.Registry = local
+	eng.SetRemoteRegistry(remote)
+	origOriginRemoteURL := originRemoteURL
+	originRemoteURL = func(string) (string, error) { return "https://github.com/acme/demo.git", nil }
+	t.Cleanup(func() { originRemoteURL = origOriginRemoteURL })
+	pl := &Pipeline{ID: "concurrent-route", Stages: []Stage{{ID: "agent", ReadOnly: true}}}
+	localID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir, Remote: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 2)
+	go func() { done <- eng.RunUntilBlockOrDone(context.Background(), localID) }()
+	go func() { done <- eng.RunUntilBlockOrDone(context.Background(), remoteID) }()
+	seen := map[string]bool{}
+	for range 2 {
+		seen[<-entered] = true
+	}
+	close(release)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !seen["local"] || !seen["remote"] {
+		t.Fatalf("worker routing = %v", seen)
+	}
+}
+
 // Step 1 + 2: linear pipeline with three stages, all succeed via FakeWorker.
 func TestLinearSuccess(t *testing.T) {
 	eng, dir := newTestEngine(t, map[string]worker.Result{

@@ -376,6 +376,10 @@ func (s *Server) resumeRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, ErrRunDriving)
 		return
 	}
+	if err := s.ensureRemoteRun(r.Context(), repo, id); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
 	if err := repo.Engine.ResumePrepare(r.Context(), id); err != nil {
 		writeError(w, recoveryHTTPStatus(err), err)
 		return

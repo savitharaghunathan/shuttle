@@ -296,7 +296,7 @@ func TestValidateWorkersMissing(t *testing.T) {
 		{StageID: "intake", Worker: "intake"},
 		{StageID: "implement", Worker: "ghost"},
 	}
-	err := eng.validateWorkers("a1b2c3d4", stages)
+	err := eng.validateWorkers("a1b2c3d4", stages, false)
 	if err == nil || !strings.Contains(err.Error(), "ghost") {
 		t.Fatalf("want worker error naming ghost, got %v", err)
 	}
