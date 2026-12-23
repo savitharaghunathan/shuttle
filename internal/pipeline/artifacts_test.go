@@ -173,7 +173,7 @@ func TestArtifactBodiesInjectedBeforeStageRender(t *testing.T) {
 	reg := worker.NewRegistry(nil)
 	reg.Register("record", rec)
 
-	eng := NewEngine(db, reg, &config.Config{
+	eng := NewEngine(db, reg, &config.Config{AllowUnrestricted: true,
 		WorkRoot:      filepath.Join(dir, ".shuttle"),
 		Concurrency:   1,
 		DefaultWorker: "record",

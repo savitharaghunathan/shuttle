@@ -33,7 +33,7 @@ func newTestEngine(t *testing.T, results map[string]worker.Result) (*Engine, str
 	reg := worker.NewRegistry(nil)
 	reg.Register("fake", workertest.NewFakeWorker(results))
 
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:       filepath.Join(dir, ".shuttle"),
 		Concurrency:    2,
 		DefaultWorker:  "fake",
@@ -47,6 +47,43 @@ func newTestEngine(t *testing.T, results map[string]worker.Result) (*Engine, str
 
 func noOpWorktreeManager() *WorktreeManager {
 	return newWorktreeManager(func(context.Context, string, ...string) ([]byte, error) { return nil, nil })
+}
+
+func TestStartRunRequiresExplicitLocalExecutionConsent(t *testing.T) {
+	eng, dir := newTestEngine(t, nil)
+	eng.Cfg.AllowUnrestricted = false
+	_, err := eng.StartRun(context.Background(), StartParams{
+		TemplateID: "consent",
+		Pipeline:   &Pipeline{ID: "consent", Stages: []Stage{{ID: "build"}}},
+		CWD:        dir,
+	})
+	if err == nil || !strings.Contains(err.Error(), "explicit consent") {
+		t.Fatalf("StartRun() error = %v, want explicit consent error", err)
+	}
+	runs, listErr := eng.Store.ListRuns(store.ListRunsOpts{Limit: 10})
+	if listErr != nil {
+		t.Fatal(listErr)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("runs persisted without consent: %+v", runs)
+	}
+}
+
+func TestRequiredSandboxOverridesUnrestrictedConsent(t *testing.T) {
+	if caps := worker.LocalSandbox(); caps.FilesystemReadOnly && caps.RunDirWritable {
+		t.Skip("platform provides the required sandbox backend")
+	}
+	eng, dir := newTestEngine(t, nil)
+	eng.Cfg.AllowUnrestricted = true
+	eng.Cfg.LocalSandbox = true
+	_, err := eng.StartRun(context.Background(), StartParams{
+		TemplateID: "sandbox",
+		Pipeline:   &Pipeline{ID: "sandbox", Stages: []Stage{{ID: "build"}}},
+		CWD:        dir,
+	})
+	if err == nil || !strings.Contains(err.Error(), "local sandbox was required but is unavailable") {
+		t.Fatalf("StartRun() error = %v, want unavailable sandbox error", err)
+	}
 }
 
 func stageMap(t *testing.T, eng *Engine, runID string) map[string]store.StageRun {
@@ -879,7 +916,7 @@ func TestCancelInterruptsExecute(t *testing.T) {
 	reg := worker.NewRegistry(nil)
 	reg.Register("fake", fw)
 
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:      filepath.Join(dir, ".shuttle"),
 		Concurrency:   2,
 		DefaultWorker: "fake",
@@ -1053,7 +1090,7 @@ func TestRenderPromptWithArtifact(t *testing.T) {
 	reg := worker.NewRegistry(nil)
 	reg.Register("capture", cw)
 
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:    filepath.Join(dir, ".shuttle"),
 		Concurrency: 2,
 	}
@@ -1115,7 +1152,7 @@ func TestRenderIncludesBranchAndShuttleBinForIssueRun(t *testing.T) {
 	reg := worker.NewRegistry(nil)
 	reg.Register("capture", cw)
 
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:    filepath.Join(dir, ".shuttle"),
 		Concurrency: 2,
 	}
@@ -1188,7 +1225,7 @@ func TestRenderMissingArtifactFailsStage(t *testing.T) {
 	reg := worker.NewRegistry(nil)
 	reg.Register("capture", cw)
 
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:    filepath.Join(dir, ".shuttle"),
 		Concurrency: 2,
 	}
@@ -1246,7 +1283,7 @@ func TestMalformedIssueRefFailsStageAtRender(t *testing.T) {
 	reg := worker.NewRegistry(nil)
 	reg.Register("capture", cw)
 
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:    filepath.Join(dir, ".shuttle"),
 		Concurrency: 2,
 	}
@@ -1860,7 +1897,7 @@ func TestEnginePassesShuttleStageEnv(t *testing.T) {
 	reg := worker.NewRegistry(nil)
 	reg.Register("capture", cw)
 
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:    filepath.Join(dir, ".shuttle"),
 		Concurrency: 1,
 	}

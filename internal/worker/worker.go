@@ -29,6 +29,8 @@ type Request struct {
 	Agent    string
 	Model    string
 	ReadOnly bool
+	Sandbox  bool
+	Network  bool
 	Output   io.Writer
 	LogPath  string
 	Branch   string

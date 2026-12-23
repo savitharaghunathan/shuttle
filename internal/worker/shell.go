@@ -51,10 +51,21 @@ func runArgv(ctx context.Context, req Request, argv []string) (Result, error) {
 		ctx, cancel = context.WithTimeout(ctx, req.Timeout)
 		defer cancel()
 	}
+	if req.Sandbox {
+		var err error
+		argv, err = sandboxArgv(argv, req.WorkDir, req.RunDir, req.ReadOnly, req.Network)
+		if err != nil {
+			return Result{Status: StatusFailed}, err
+		}
+	}
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = req.WorkDir
-	cmd.Env = mergeProcessEnv(req.Env)
+	if req.Sandbox {
+		cmd.Env = sandboxProcessEnv(req.Env)
+	} else {
+		cmd.Env = mergeProcessEnv(req.Env)
+	}
 
 	var buf bytes.Buffer
 	writers := []io.Writer{&buf}

@@ -10,6 +10,7 @@ type Stage struct {
 	ID        string   `yaml:"id"`
 	Worker    string   `yaml:"worker"`
 	ReadOnly  bool     `yaml:"readonly,omitempty"`
+	Network   bool     `yaml:"network,omitempty"`
 	DependsOn []string `yaml:"depends_on"`
 	Prompt    string   `yaml:"prompt"`
 	Command   []string `yaml:"command"`

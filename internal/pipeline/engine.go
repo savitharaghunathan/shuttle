@@ -153,7 +153,10 @@ func (e *Engine) EnsurePipeline(runID string) error {
 }
 
 func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
-	if e.Cfg != nil && e.Cfg.LocalSandbox {
+	if e.Cfg == nil || (!e.Cfg.LocalSandbox && !e.Cfg.AllowUnrestricted) {
+		return "", fmt.Errorf("local worker execution requires explicit consent: set allow_unrestricted: true or local_sandbox: true in shuttle.yaml")
+	}
+	if e.Cfg.LocalSandbox {
 		caps := worker.LocalSandbox()
 		if !caps.FilesystemReadOnly || !caps.RunDirWritable {
 			return "", fmt.Errorf("local sandbox was required but is unavailable (%s)", caps.Backend)
