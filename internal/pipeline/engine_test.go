@@ -1001,13 +1001,13 @@ func TestImplementFailsWhenExpectedRemoteBranchMissing(t *testing.T) {
 	eng.Progress = &progress
 
 	origIsGitRepo := isGitRepo
-	origVerifyRemoteBranch := verifyRemoteBranch
+	origGetRemoteBranchCommit := getRemoteBranchCommit
 	t.Cleanup(func() {
 		isGitRepo = origIsGitRepo
-		verifyRemoteBranch = origVerifyRemoteBranch
+		getRemoteBranchCommit = origGetRemoteBranchCommit
 	})
 	isGitRepo = func(string) bool { return true }
-	verifyRemoteBranch = func(string, string) (bool, error) { return false, nil }
+	getRemoteBranchCommit = func(string, string) (string, bool, error) { return "", false, nil }
 
 	p := &Pipeline{ID: "impl-only", Stages: []Stage{{ID: "implement"}}}
 	ctx := context.Background()
@@ -1054,14 +1054,14 @@ func TestImplementSucceedsWithWarningWhenRemoteBranchCheckErrors(t *testing.T) {
 	eng.Progress = &progress
 
 	origIsGitRepo := isGitRepo
-	origVerifyRemoteBranch := verifyRemoteBranch
+	origGetRemoteBranchCommit := getRemoteBranchCommit
 	t.Cleanup(func() {
 		isGitRepo = origIsGitRepo
-		verifyRemoteBranch = origVerifyRemoteBranch
+		getRemoteBranchCommit = origGetRemoteBranchCommit
 	})
 	isGitRepo = func(string) bool { return true }
-	verifyRemoteBranch = func(string, string) (bool, error) {
-		return false, fmt.Errorf("auth required")
+	getRemoteBranchCommit = func(string, string) (string, bool, error) {
+		return "", false, fmt.Errorf("auth required")
 	}
 
 	p := &Pipeline{ID: "impl-only", Stages: []Stage{{ID: "implement"}}}
@@ -1083,17 +1083,17 @@ func TestImplementSucceedsWithWarningWhenRemoteBranchCheckErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Status != store.RunStatusSucceeded {
-		t.Fatalf("run status=%q want succeeded", run.Status)
+	if run.Status != store.RunStatusFailed {
+		t.Fatalf("run status=%q want failed on inconclusive remote candidate", run.Status)
 	}
 	sm := stageMap(t, eng, runID)
-	if sm["implement"].Status != store.StageStatusSucceeded {
-		t.Fatalf("implement status=%q want succeeded", sm["implement"].Status)
+	if sm["implement"].Status != store.StageStatusFailed {
+		t.Fatalf("implement status=%q want failed", sm["implement"].Status)
 	}
 
 	out := progress.String()
 	if !strings.Contains(out, "could not verify remote branch shuttle/issue-42: auth required") {
-		t.Fatalf("progress output missing advisory warning, got %q", out)
+		t.Fatalf("progress output missing actionable verification error, got %q", out)
 	}
 }
 
@@ -1104,13 +1104,16 @@ func TestImplementSucceedsWhenExpectedRemoteBranchPresent(t *testing.T) {
 	eng.Cfg.Concurrency = 1
 
 	origIsGitRepo := isGitRepo
-	origVerifyRemoteBranch := verifyRemoteBranch
+	origGetRemoteBranchCommit := getRemoteBranchCommit
+	origEnsureCandidateCheckout := ensureCandidateCheckout
 	t.Cleanup(func() {
 		isGitRepo = origIsGitRepo
-		verifyRemoteBranch = origVerifyRemoteBranch
+		getRemoteBranchCommit = origGetRemoteBranchCommit
+		ensureCandidateCheckout = origEnsureCandidateCheckout
 	})
 	isGitRepo = func(string) bool { return true }
-	verifyRemoteBranch = func(string, string) (bool, error) { return true, nil }
+	getRemoteBranchCommit = func(string, string) (string, bool, error) { return "candidate", true, nil }
+	ensureCandidateCheckout = func(string, string, string) error { return nil }
 
 	p := &Pipeline{ID: "impl-only", Stages: []Stage{{ID: "implement"}}}
 	ctx := context.Background()

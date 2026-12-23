@@ -165,6 +165,10 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 	if resolvedAgent == "" {
 		resolvedAgent = e.Cfg.DefaultWorker
 	}
+	baseSHA := ""
+	if isGitRepo(p.CWD) {
+		baseSHA, _ = currentHeadCommit(p.CWD)
+	}
 
 	// Validate parent run exists (if provided) before creating the new run.
 	if p.ParentRunID != "" {
@@ -198,6 +202,7 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 		IssueRef:    p.IssueRef,
 		ParentRunID: p.ParentRunID,
 		Remote:      p.Remote,
+		BaseSHA:     baseSHA,
 	}); err != nil {
 		return "", fmt.Errorf("create run: %w", err)
 	}
@@ -344,6 +349,24 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 
 		// Manual gate: block without executing
 		if sr.Worker == "manual" {
+			if run.CandidateSHA != "" {
+				branch, branchErr := issue.ResolveBranch(run.IssueRef, run.ID, run.ParentRunID, func(id string) (string, string, string, error) {
+					parent, err := e.Store.GetRun(id)
+					if err != nil {
+						return "", "", "", err
+					}
+					return parent.IssueRef, parent.ID, parent.ParentRunID, nil
+				})
+				if branchErr != nil {
+					return e.failStage(runID, sr, "resolve candidate branch: "+branchErr.Error())
+				}
+				if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+					return e.failStage(runID, sr, "candidate changed before approval: "+err.Error())
+				}
+				if run.CheckedSHA != run.CandidateSHA {
+					return e.failStage(runID, sr, "candidate was not checked at its current commit")
+				}
+			}
 			e.progressf("⏸ stage %s waiting for approval\n", sid)
 			sr.Status = store.StageStatusWaitingApproval
 			if err := e.Store.UpdateStage(sr); err != nil {
@@ -427,6 +450,23 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 				return false, err
 			}
 			return true, nil
+		}
+		if sid == "test" && run.CandidateSHA != "" {
+			if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+				return e.failStage(runID, sr, "candidate changed before checks: "+err.Error())
+			}
+			run.CheckedSHA = run.CandidateSHA
+			if err := e.Store.UpdateRunCommits(runID, run); err != nil {
+				return false, err
+			}
+		}
+		if (sid == "ship" || sid == "open_pr") && run.CandidateSHA != "" {
+			if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+				return e.failStage(runID, sr, "candidate changed before publication: "+err.Error())
+			}
+			if run.CheckedSHA != run.CandidateSHA || (run.ApprovedSHA != "" && run.ApprovedSHA != run.CandidateSHA) {
+				return e.failStage(runID, sr, "candidate checked or approved SHA does not match publication candidate")
+			}
 		}
 		var renderedPrompt string
 		var renderedCmd []string
@@ -621,27 +661,28 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			}
 
 			if sid == "implement" && isGitRepo(run.CWD) {
-				found, verifyErr := verifyRemoteBranch(run.CWD, branch)
-				switch {
-				case verifyErr != nil:
-					e.progressf("! could not verify remote branch %s: %v\n", branch, verifyErr)
-				case !found:
-					sr.Status = store.StageStatusFailed
-					msg := fmt.Sprintf("expected branch %s not found on remote origin; agent must push to this branch", branch)
-					sr.Summary = &msg
-					logPath := filepath.Join(run.RunDir, "logs", sid+".log")
-					sr.LogPath = &logPath
-					e.progressf("✗ stage %s failed\n", sid)
-					if err := e.Store.UpdateStage(sr); err != nil {
-						return false, err
-					}
-					if err := e.skipRemaining(runID); err != nil {
-						return false, err
-					}
-					if err := e.Store.UpdateRunStatus(runID, store.RunStatusFailed); err != nil {
-						return false, err
-					}
-					return true, nil
+				candidate, found, verifyErr := getRemoteBranchCommit(run.CWD, branch)
+				if verifyErr != nil {
+					return e.failStage(runID, sr, fmt.Sprintf("could not verify remote branch %s: %v", branch, verifyErr))
+				}
+				if !found {
+					return e.failStage(runID, sr, fmt.Sprintf("expected branch %s not found on remote origin; agent must push to this branch", branch))
+				}
+				if err := ensureCandidateCheckout(run.CWD, branch, candidate); err != nil {
+					return e.failStage(runID, sr, "candidate checkout is not clean and exact: "+err.Error())
+				}
+				run.CandidateSHA = candidate
+				if err := e.Store.UpdateRunCommits(runID, run); err != nil {
+					return false, err
+				}
+			}
+			if (sid == "ship" || sid == "open_pr") && run.CandidateSHA != "" {
+				if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+					return e.failStage(runID, sr, "candidate changed during publication: "+err.Error())
+				}
+				run.DeliveredSHA = run.CandidateSHA
+				if err := e.Store.UpdateRunCommits(runID, run); err != nil {
+					return false, err
 				}
 			}
 
@@ -715,6 +756,22 @@ func (e *Engine) RunUntilBlockOrDone(ctx context.Context, runID string) error {
 	}
 }
 
+func (e *Engine) failStage(runID string, sr store.StageRun, reason string) (bool, error) {
+	e.progressf("✗ stage %s failed: %s\n", sr.StageID, reason)
+	sr.Status = store.StageStatusFailed
+	sr.Summary = &reason
+	if err := e.Store.UpdateStage(sr); err != nil {
+		return false, err
+	}
+	if err := e.skipRemaining(runID); err != nil {
+		return false, err
+	}
+	if err := e.Store.UpdateRunStatus(runID, store.RunStatusFailed); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (e *Engine) Approve(runID, stageID, message string) error {
 	stages, err := e.Store.GetStageRuns(runID)
 	if err != nil {
@@ -728,16 +785,38 @@ func (e *Engine) Approve(runID, stageID, message string) error {
 		if sr.Status != store.StageStatusWaitingApproval {
 			return fmt.Errorf("stage %q status is %s, not waiting_approval", stageID, sr.Status)
 		}
+		run, err := e.Store.GetRun(runID)
+		if err != nil {
+			return err
+		}
+		if run.CandidateSHA != "" {
+			branch, err := issue.ResolveBranch(run.IssueRef, run.ID, run.ParentRunID, func(id string) (string, string, string, error) {
+				parent, err := e.Store.GetRun(id)
+				if err != nil {
+					return "", "", "", err
+				}
+				return parent.IssueRef, parent.ID, parent.ParentRunID, nil
+			})
+			if err != nil {
+				return fmt.Errorf("resolve candidate branch: %w", err)
+			}
+			if err := verifyCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+				return fmt.Errorf("cannot approve changed candidate: %w", err)
+			}
+			if run.CheckedSHA != run.CandidateSHA {
+				return fmt.Errorf("cannot approve candidate %s: checked commit is %s", run.CandidateSHA, run.CheckedSHA)
+			}
+			run.ApprovedSHA = run.CandidateSHA
+			if err := e.Store.UpdateRunCommits(runID, run); err != nil {
+				return err
+			}
+		}
 		sr.Status = store.StageStatusSucceeded
 		sr.Summary = &message
 		if err := e.Store.UpdateStage(sr); err != nil {
 			return err
 		}
 
-		run, err := e.Store.GetRun(runID)
-		if err != nil {
-			return err
-		}
 		approvalDir := filepath.Join(run.RunDir, "approvals")
 		if err := os.MkdirAll(approvalDir, 0o755); err != nil {
 			return fmt.Errorf("create approvals dir: %w", err)

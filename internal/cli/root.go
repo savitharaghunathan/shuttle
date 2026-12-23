@@ -762,6 +762,11 @@ func writeRunDetailJSON(out io.Writer, s *store.Store, run store.Run, stages []s
 		Model        string      `json:"model"`
 		IssueRef     string      `json:"issue_ref,omitempty"`
 		Branch       string      `json:"branch,omitempty"`
+		BaseSHA      string      `json:"base_sha,omitempty"`
+		CandidateSHA string      `json:"candidate_sha,omitempty"`
+		CheckedSHA   string      `json:"checked_sha,omitempty"`
+		ApprovedSHA  string      `json:"approved_sha,omitempty"`
+		DeliveredSHA string      `json:"delivered_sha,omitempty"`
 		OutputsMode  string      `json:"outputs_mode,omitempty"`
 		CWD          string      `json:"cwd"`
 		RunDir       string      `json:"run_dir"`
@@ -785,6 +790,11 @@ func writeRunDetailJSON(out io.Writer, s *store.Store, run store.Run, stages []s
 		Model:        run.Model,
 		IssueRef:     run.IssueRef,
 		Branch:       runBranch(s, run),
+		BaseSHA:      run.BaseSHA,
+		CandidateSHA: run.CandidateSHA,
+		CheckedSHA:   run.CheckedSHA,
+		ApprovedSHA:  run.ApprovedSHA,
+		DeliveredSHA: run.DeliveredSHA,
 		OutputsMode:  outputsMode(run.TemplateID),
 		CWD:          run.CWD,
 		RunDir:       run.RunDir,

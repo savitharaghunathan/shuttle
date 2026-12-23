@@ -12,7 +12,9 @@ var (
 		_, err := gogit.PlainOpen(cwd)
 		return err == nil
 	}
-	verifyRemoteBranch = VerifyRemoteBranch
+	verifyRemoteBranch      = VerifyRemoteBranch
+	getRemoteBranchCommit   = remoteBranchCommit
+	ensureCandidateCheckout = verifyCandidateCheckout
 )
 
 // VerifyRemoteBranch checks whether refs/heads/<branch> exists on the remote.
@@ -80,6 +82,35 @@ func checkoutVerifiedCandidate(cwd, branch, candidate string) error {
 	}
 	if head.Hash().String() != candidate {
 		return fmt.Errorf("candidate checkout is %s, expected %s for branch %s", head.Hash(), candidate, branch)
+	}
+	return nil
+}
+
+func currentHeadCommit(cwd string) (string, error) {
+	r, err := gogit.PlainOpen(cwd)
+	if err != nil {
+		return "", err
+	}
+	head, err := r.Head()
+	if err != nil {
+		return "", err
+	}
+	return head.Hash().String(), nil
+}
+
+func verifyCandidateCheckout(cwd, branch, expected string) error {
+	remoteSHA, found, err := remoteBranchCommit(cwd, branch)
+	if err != nil {
+		return fmt.Errorf("verify remote candidate %s: %w", branch, err)
+	}
+	if !found {
+		return fmt.Errorf("candidate branch %s is missing from the remote", branch)
+	}
+	if remoteSHA != expected {
+		return fmt.Errorf("candidate branch %s moved from %s to %s", branch, expected, remoteSHA)
+	}
+	if err := checkoutVerifiedCandidate(cwd, branch, expected); err != nil {
+		return err
 	}
 	return nil
 }

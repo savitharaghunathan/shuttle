@@ -106,6 +106,11 @@ type runResponse struct {
 	UpdatedAt    string          `json:"updated_at"`
 	CurrentStage string          `json:"current_stage"`
 	OutputsMode  string          `json:"outputs_mode,omitempty"`
+	BaseSHA      string          `json:"base_sha,omitempty"`
+	CandidateSHA string          `json:"candidate_sha,omitempty"`
+	CheckedSHA   string          `json:"checked_sha,omitempty"`
+	ApprovedSHA  string          `json:"approved_sha,omitempty"`
+	DeliveredSHA string          `json:"delivered_sha,omitempty"`
 	Warnings     []string        `json:"warnings,omitempty"`
 	Stages       []stageResponse `json:"stages"`
 }
@@ -760,6 +765,11 @@ func (s *Server) writeRun(w http.ResponseWriter, status int, repo *RepoEngine, r
 		UpdatedAt:    run.UpdatedAt.UTC().Format(time.RFC3339),
 		CurrentStage: pipeline.CurrentStage(pl, stages),
 		OutputsMode:  outputsMode,
+		BaseSHA:      run.BaseSHA,
+		CandidateSHA: run.CandidateSHA,
+		CheckedSHA:   run.CheckedSHA,
+		ApprovedSHA:  run.ApprovedSHA,
+		DeliveredSHA: run.DeliveredSHA,
 		Warnings:     repo.Engine.StartWarnings(runID),
 		Stages:       make([]stageResponse, 0, len(stages)),
 	}
