@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/savitharaghunathan/shuttle/internal/config"
+	"github.com/savitharaghunathan/shuttle/internal/inputlimit"
 )
 
 func TestLoadAppliesDefaults(t *testing.T) {
@@ -40,6 +42,16 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	}
 	if !reflect.DeepEqual(cfg.OpenPR.Command, wantOpenPR) {
 		t.Fatalf("OpenPR.Command=%v want %v", cfg.OpenPR.Command, wantOpenPR)
+	}
+}
+
+func TestLoadRejectsOversizedConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shuttle.yaml")
+	if err := os.WriteFile(path, []byte(strings.Repeat("#", int(inputlimit.MaxConfigBytes+1))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.Load(path); !errors.Is(err, inputlimit.ErrTooLarge) {
+		t.Fatalf("Load oversized config error=%v", err)
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 
 	"github.com/savitharaghunathan/shuttle/internal/api"
 	"github.com/savitharaghunathan/shuttle/internal/config"
+	"github.com/savitharaghunathan/shuttle/internal/inputlimit"
 	"github.com/savitharaghunathan/shuttle/internal/pipeline"
 	"github.com/savitharaghunathan/shuttle/internal/store"
 	"github.com/savitharaghunathan/shuttle/internal/worker"
@@ -836,6 +837,28 @@ func TestCreateRunRejectsSpecAndIssueTogether(t *testing.T) {
 func TestCreateRunRejectsRelativeSpecPath(t *testing.T) {
 	env := newParityTestEnv(t, nil)
 	assertStatus(t, env.post("/v1/runs", `{"template_id":"sdlc","spec_path":"specs/x.md"}`), http.StatusBadRequest, "absolute")
+}
+
+func TestCreateRunRejectsOversizedJSONBody(t *testing.T) {
+	env := newRecoveryTestEnv(t, nil)
+	body := strings.NewReader(strings.Repeat(" ", int(inputlimit.MaxAPIRequestBytes+1)))
+	req := httptest.NewRequest(http.MethodPost, "/v1/runs", body)
+	resp := httptest.NewRecorder()
+	env.handler.ServeHTTP(resp, req)
+	if resp.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status=%d body=%s, want 413", resp.Code, resp.Body.String())
+	}
+}
+
+func TestCreateRunRejectsOversizedTrailingRequestBody(t *testing.T) {
+	env := newRecoveryTestEnv(t, nil)
+	body := `{"template_id":"sdlc"}` + strings.Repeat(" ", int(inputlimit.MaxAPIRequestBytes+1))
+	req := httptest.NewRequest(http.MethodPost, "/v1/runs", strings.NewReader(body))
+	resp := httptest.NewRecorder()
+	env.handler.ServeHTTP(resp, req)
+	if resp.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status=%d body=%s, want 413", resp.Code, resp.Body.String())
+	}
 }
 
 func TestCreateRunHeadlessSwapsSDLC(t *testing.T) {

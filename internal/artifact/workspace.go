@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/savitharaghunathan/shuttle/internal/inputlimit"
 )
 
 func InitRun(workRoot, runID string) (string, error) {
@@ -17,7 +19,7 @@ func InitRun(workRoot, runID string) (string, error) {
 }
 
 func CopySpec(runDir, specPath string) error {
-	data, err := os.ReadFile(specPath)
+	data, err := inputlimit.ReadFile(specPath, inputlimit.MaxTaskSpecBytes)
 	if err != nil {
 		return fmt.Errorf("read spec %s: %w", specPath, err)
 	}
@@ -25,6 +27,9 @@ func CopySpec(runDir, specPath string) error {
 }
 
 func WriteSpec(runDir string, data []byte) error {
+	if err := inputlimit.Check(data, inputlimit.MaxTaskSpecBytes); err != nil {
+		return err
+	}
 	inputsPath := filepath.Join(runDir, "inputs", "spec.md")
 	if err := os.WriteFile(inputsPath, data, 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", inputsPath, err)

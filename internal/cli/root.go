@@ -14,6 +14,7 @@ import (
 
 	"github.com/savitharaghunathan/shuttle/internal/ate"
 	"github.com/savitharaghunathan/shuttle/internal/config"
+	"github.com/savitharaghunathan/shuttle/internal/inputlimit"
 	"github.com/savitharaghunathan/shuttle/internal/issue"
 	"github.com/savitharaghunathan/shuttle/internal/pipeline"
 	"github.com/savitharaghunathan/shuttle/internal/registry"
@@ -577,7 +578,7 @@ func loadPipelineTemplate(templateID string) (*pipeline.Pipeline, error) {
 	}
 
 	for _, candidate := range pipelineCandidates(templateID) {
-		data, err := os.ReadFile(candidate)
+		data, err := inputlimit.ReadFile(candidate, inputlimit.MaxPipelineBytes)
 		if err == nil {
 			pl, err := pipeline.LoadBytes(data)
 			if err != nil {

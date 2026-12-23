@@ -48,17 +48,44 @@ func readStageLog(runDir, logPath string, tailLines int) ([]byte, bool, error) {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return nil, false, fmt.Errorf("log path escapes run dir")
 	}
-	data, err := os.ReadFile(realFile)
+	data, truncated, err := readFileTail(realFile, MaxLogBytes)
 	if err != nil {
 		return nil, false, err
 	}
-	truncated := false
-	if len(data) > MaxLogBytes {
-		data = data[len(data)-MaxLogBytes:]
-		truncated = true
-	}
 	if tailLines > 0 {
 		data = tailBytesByLines(data, tailLines)
+	}
+	return data, truncated, nil
+}
+
+// readFileTail reads at most max bytes from the end of path. It avoids loading
+// arbitrarily large logs and artifacts into memory before applying the API cap.
+func readFileTail(path string, max int) ([]byte, bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	size := info.Size()
+	if size < 0 {
+		return nil, false, fmt.Errorf("negative file size for %s", path)
+	}
+	truncated := size > int64(max)
+	start := int64(0)
+	if truncated {
+		start = size - int64(max)
+	}
+	data := make([]byte, size-start)
+	if len(data) == 0 {
+		return data, truncated, nil
+	}
+	if _, err := f.ReadAt(data, start); err != nil {
+		return nil, false, err
 	}
 	return data, truncated, nil
 }

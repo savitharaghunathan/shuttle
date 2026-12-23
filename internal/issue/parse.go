@@ -14,6 +14,9 @@ var (
 
 // ParseIssueURL extracts owner, repo, and issue number from a GitHub issue URL.
 func ParseIssueURL(raw string) (owner, repo string, number int, err error) {
+	if len(raw) > 2048 {
+		return "", "", 0, fmt.Errorf("issue url exceeds 2048 bytes")
+	}
 	raw = strings.TrimSpace(raw)
 	const prefix = "https://github.com/"
 	if !strings.HasPrefix(raw, prefix) {

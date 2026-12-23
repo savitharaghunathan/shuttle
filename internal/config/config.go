@@ -2,13 +2,13 @@ package config
 
 import (
 	"fmt"
-	"os"
 	"path"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/savitharaghunathan/shuttle/internal/ate"
+	"github.com/savitharaghunathan/shuttle/internal/inputlimit"
 	"gopkg.in/yaml.v3"
 )
 
@@ -108,7 +108,7 @@ type workerPresetYAML struct {
 
 // Load reads shuttle.yaml from path and applies design defaults for unset fields.
 func Load(path string) (*Config, error) {
-	data, err := os.ReadFile(path)
+	data, err := inputlimit.ReadFile(path, inputlimit.MaxConfigBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read config %s: %w", path, err)
 	}
