@@ -482,6 +482,29 @@ func TestRunWorkspaceFieldsMigrateAndPersist(t *testing.T) {
 	}
 }
 
+func TestReviewResultsPersistAsStructuredCycles(t *testing.T) {
+	s := openTempStore(t)
+	createRun(t, s, "review-run")
+	want := store.ReviewResult{RunID: "review-run", Cycle: 1, BaseSHA: "base", CandidateSHA: "candidate", Version: 1, Verdict: "request_changes", Summary: "fix check", Findings: []byte(`[{"title":"check"}]`), HumanRequest: "", Fingerprint: "fingerprint", Raw: `{"version":1}`, CreatedAt: time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)}
+	if err := s.SaveReviewResult(want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ListReviewResults("review-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Cycle != want.Cycle || got[0].Verdict != want.Verdict || string(got[0].Findings) != string(want.Findings) || got[0].CandidateSHA != want.CandidateSHA {
+		t.Fatalf("review results=%+v", got)
+	}
+	if err := s.SaveReviewResult(store.ReviewResult{RunID: "review-run", Cycle: 2, Version: 1, Verdict: "needs_human", Summary: "review invalid", Raw: "invalid"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.ListReviewResults("review-run")
+	if err != nil || len(got) != 2 || string(got[1].Findings) != "[]" {
+		t.Fatalf("nil findings should persist as an empty array: results=%+v err=%v", got, err)
+	}
+}
+
 func TestUpdateRunWorkspacePersistsReconstructedPaths(t *testing.T) {
 	s := openTempStore(t)
 	if err := s.CreateRun(store.Run{ID: "workspace-update", TemplateID: "t", Status: store.RunStatusFailed, CWD: "/missing/old", WorktreePath: "/missing/old"}); err != nil {

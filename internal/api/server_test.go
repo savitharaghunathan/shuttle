@@ -286,6 +286,9 @@ func TestGetRunIncludesPersistedVerificationEvidence(t *testing.T) {
 	if err := env.store.SaveVerificationDiff(store.VerificationDiff{RunID: id, BaseSHA: "base-sha", CandidateSHA: "candidate-sha", Available: true, ChangedPaths: []string{"internal/thing_test.go"}, TestPaths: []string{"internal/thing_test.go"}, ChangedFiles: 1, ChangedLines: 4}); err != nil {
 		t.Fatal(err)
 	}
+	if err := env.store.SaveReviewResult(store.ReviewResult{RunID: id, Cycle: 1, Version: 1, Verdict: "pass", Summary: "review passed", Findings: []byte("[]"), Raw: `{"version":1,"verdict":"pass"}`}); err != nil {
+		t.Fatal(err)
+	}
 	resp := env.get("/v1/runs/" + id)
 	if resp.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
@@ -295,6 +298,7 @@ func TestGetRunIncludesPersistedVerificationEvidence(t *testing.T) {
 		VerificationDiff    *store.VerificationDiff    `json:"verification_diff"`
 		Budget              store.BudgetSnapshot       `json:"budget"`
 		WorkerAttempts      []store.WorkerAttempt      `json:"worker_attempts"`
+		ReviewResults       []store.ReviewResult       `json:"review_results"`
 	}
 	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
@@ -307,6 +311,9 @@ func TestGetRunIncludesPersistedVerificationEvidence(t *testing.T) {
 	}
 	if body.Budget.GroupID == "" || body.Budget.Invocations != 1 || len(body.WorkerAttempts) != 1 || body.WorkerAttempts[0].Worker != "fake" {
 		t.Fatalf("budget=%+v attempts=%+v", body.Budget, body.WorkerAttempts)
+	}
+	if len(body.ReviewResults) != 1 || body.ReviewResults[0].Verdict != "pass" {
+		t.Fatalf("review results=%+v", body.ReviewResults)
 	}
 }
 

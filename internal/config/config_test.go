@@ -123,6 +123,7 @@ func TestLoadRejectsInvalidVerificationConfig(t *testing.T) {
 		{name: "invalid protected glob", yaml: "verification:\n  protected_paths: [\"[\"]\n", want: "invalid protected path pattern"},
 		{name: "negative budget", yaml: "budgets:\n  max_invocations: -1\n", want: "budget limits must be non-negative"},
 		{name: "sub-millisecond active limit", yaml: "budgets:\n  max_active: 1ns\n", want: "at least 1ms"},
+		{name: "too many review repairs", yaml: "review_repair:\n  enabled: true\n  max_repairs: 3\n", want: "between 0 and 2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "shuttle.yaml")
@@ -133,6 +134,20 @@ func TestLoadRejectsInvalidVerificationConfig(t *testing.T) {
 				t.Fatalf("Load error=%v, want containing %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestReviewRepairDefaultsToTwoRepairsWhenEnabled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shuttle.yaml")
+	if err := os.WriteFile(path, []byte("review_repair:\n  enabled: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.ReviewRepair.Enabled || cfg.ReviewRepair.MaxRepairs != 2 {
+		t.Fatalf("review repair config=%+v, want enabled with two repairs", cfg.ReviewRepair)
 	}
 }
 
