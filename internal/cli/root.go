@@ -55,6 +55,7 @@ func NewRootCommand(out, errOut io.Writer) *cobra.Command {
 		newApproveCommand(out),
 		newRejectCommand(out),
 		newCancelCommand(out),
+		newCleanCommand(out),
 		newWorkersCommand(out),
 		newServeCommand(out),
 	)
@@ -344,13 +345,24 @@ func newCancelCommand(out io.Writer) *cobra.Command {
 }
 
 func newWorkersCommand(out io.Writer) *cobra.Command {
-	return &cobra.Command{
+	var capabilities bool
+	cmd := &cobra.Command{
 		Use:   "workers",
 		Short: "List configured workers",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := loadConfig()
 			if err != nil {
 				return err
+			}
+			if capabilities {
+				caps := worker.LocalSandbox()
+				fmt.Fprintf(out, "local sandbox: %s\n", worker.SandboxCapabilitySummary(caps))
+				if cfg.LocalSandbox {
+					fmt.Fprintln(out, "effective policy: enforced local sandbox; stage network access is disabled unless network: true")
+				} else {
+					fmt.Fprintln(out, "effective policy: unrestricted local workers (set local_sandbox: true to require enforcement)")
+				}
+				return nil
 			}
 			reg := worker.NewRegistry(cfg)
 			for _, name := range reg.Names() {
@@ -359,6 +371,8 @@ func newWorkersCommand(out io.Writer) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&capabilities, "capabilities", false, "report local worker permission enforcement")
+	return cmd
 }
 
 type appContext struct {
