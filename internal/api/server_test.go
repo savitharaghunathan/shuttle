@@ -276,6 +276,47 @@ func TestGetRunIncludesTimestampsAndCurrentStage(t *testing.T) {
 	}
 }
 
+func TestGetRunIncludesPersistedVerificationEvidence(t *testing.T) {
+	env := newRecoveryTestEnv(t, map[string]worker.Result{"build": {Status: worker.StatusSucceeded, Summary: "built"}})
+	id, _ := env.createRun(`{"template_id":"demo"}`)
+	exitCode := 0
+	if err := env.store.SaveVerificationResult(store.VerificationResult{RunID: id, CheckName: "unit", Phase: "candidate", SHA: "candidate-sha", Command: []string{"go", "test", "./..."}, Outcome: "passed", Classification: "passed", DurationMS: 1200, ExitCode: &exitCode, LogPath: "/run/unit.log"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.SaveVerificationDiff(store.VerificationDiff{RunID: id, BaseSHA: "base-sha", CandidateSHA: "candidate-sha", Available: true, ChangedPaths: []string{"internal/thing_test.go"}, TestPaths: []string{"internal/thing_test.go"}, ChangedFiles: 1, ChangedLines: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.SaveReviewResult(store.ReviewResult{RunID: id, Cycle: 1, Version: 1, Verdict: "pass", Summary: "review passed", Findings: []byte("[]"), Raw: `{"version":1,"verdict":"pass"}`}); err != nil {
+		t.Fatal(err)
+	}
+	resp := env.get("/v1/runs/" + id)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var body struct {
+		VerificationResults []store.VerificationResult `json:"verification_results"`
+		VerificationDiff    *store.VerificationDiff    `json:"verification_diff"`
+		Budget              store.BudgetSnapshot       `json:"budget"`
+		WorkerAttempts      []store.WorkerAttempt      `json:"worker_attempts"`
+		ReviewResults       []store.ReviewResult       `json:"review_results"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.VerificationResults) != 1 || body.VerificationResults[0].CheckName != "unit" || body.VerificationResults[0].ExitCode == nil || *body.VerificationResults[0].ExitCode != 0 {
+		t.Fatalf("verification results=%+v", body.VerificationResults)
+	}
+	if body.VerificationDiff == nil || !body.VerificationDiff.Available || body.VerificationDiff.ChangedFiles != 1 || len(body.VerificationDiff.TestPaths) != 1 {
+		t.Fatalf("verification diff=%+v", body.VerificationDiff)
+	}
+	if body.Budget.GroupID == "" || body.Budget.Invocations != 1 || len(body.WorkerAttempts) != 1 || body.WorkerAttempts[0].Worker != "fake" {
+		t.Fatalf("budget=%+v attempts=%+v", body.Budget, body.WorkerAttempts)
+	}
+	if len(body.ReviewResults) != 1 || body.ReviewResults[0].Verdict != "pass" {
+		t.Fatalf("review results=%+v", body.ReviewResults)
+	}
+}
+
 func TestListRunsEndpoint(t *testing.T) {
 	dir := t.TempDir()
 	s, err := store.Open(filepath.Join(dir, "shuttle.db"))

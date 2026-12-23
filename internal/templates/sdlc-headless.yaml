@@ -51,8 +51,23 @@ stages:
       Do NOT run git commands.
       Respond with your deliverable as markdown in your output; Shuttle records it as the stage artifact.
 
-      Review the implementation summary and test log for correctness, risks, and missing tests.
-      Your review is advisory; it does not block shipping in headless runs.
+      Review the original task, implementation, exact candidate diff, persisted verification results, and previous repair attempts for correctness, risks, and missing tests.
+      ## Original task
+      {{.ArtifactBodies.spec}}
+
+      Base commit: {{.BaseSHA}}
+      Candidate commit: {{.CandidateSHA}}
+
+      ## Candidate diff
+      {{.ReviewDiff}}
+
+      ## Verification evidence
+      {{.VerificationEvidence}}
+
+      ## Prior review and repair cycles
+      {{.ReviewHistory}}
+
+      {{if .ReviewRepairEnabled}}Return only one JSON object with this schema: {"version":1,"verdict":"pass|request_changes|needs_human","summary":"...","findings":[{"severity":"...","title":"...","details":"...","evidence":"..."}],"human_request":"..."}. request_changes requires findings. needs_human requires human_request. Do not claim pass if the diff is incomplete or candidate checks do not pass for the exact candidate SHA.{{else}}Your review is advisory; it does not block shipping in headless runs.{{end}}
 
       ## Implementation summary
       {{.ArtifactBodies.implement}}

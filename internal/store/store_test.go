@@ -3,8 +3,11 @@ package store_test
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,6 +55,274 @@ func TestCreateAndGetRun(t *testing.T) {
 	}
 	if got.UpdatedAt.IsZero() {
 		t.Fatal("UpdatedAt is zero")
+	}
+}
+
+func TestVerificationEvidenceRoundTrips(t *testing.T) {
+	s := openTempStore(t)
+	if err := s.CreateRun(store.Run{ID: "verify-run", TemplateID: "pr-factory", Status: store.RunStatusRunning, CWD: "/repo", RunDir: "/repo/.shuttle/runs/verify-run"}); err != nil {
+		t.Fatal(err)
+	}
+	exitCode := 1
+	result := store.VerificationResult{
+		RunID:          "verify-run",
+		CheckName:      "unit",
+		Phase:          "candidate",
+		SHA:            "candidate-sha",
+		Command:        []string{"go", "test", "./..."},
+		Outcome:        "failed",
+		Classification: "new_regression",
+		DurationMS:     1234,
+		ExitCode:       &exitCode,
+		LogPath:        "/run/logs/unit-candidate.log",
+		Detail:         "test package failed",
+	}
+	if err := s.SaveVerificationResult(result); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveVerificationResult(store.VerificationResult{
+		RunID: "verify-run", CheckName: "unit", Phase: "base", SHA: "base-sha",
+		Command: []string{"go", "test", "./..."}, Outcome: "failed", DurationMS: 900,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ListVerificationResults("verify-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("verification results=%+v, want candidate and base", got)
+	}
+	if got[0].Phase != "base" || got[0].SHA != "base-sha" || got[0].ExitCode != nil {
+		t.Fatalf("base result=%+v", got[0])
+	}
+	if got[1].Phase != "candidate" || got[1].SHA != result.SHA || !reflect.DeepEqual(got[1].Command, result.Command) || got[1].Outcome != result.Outcome || got[1].Classification != result.Classification || got[1].DurationMS != result.DurationMS || got[1].ExitCode == nil || *got[1].ExitCode != exitCode || got[1].LogPath != result.LogPath || got[1].Detail != result.Detail {
+		t.Fatalf("candidate result=%+v, want %+v", got[1], result)
+	}
+
+	diff := store.VerificationDiff{
+		RunID: "verify-run", BaseSHA: "base-sha", CandidateSHA: "candidate-sha", Available: true, Detail: "diff inspected",
+		ChangedPaths: []string{"internal/auth/token.go", "internal/auth/token_test.go"},
+		TestPaths:    []string{"internal/auth/token_test.go"}, ProtectedPaths: []string{"internal/auth/token.go"},
+		ChangedFiles: 2, ChangedLines: 10, MaxChangedFiles: 5, MaxDiffLines: 20, ProtectedViolation: true,
+	}
+	if err := s.SaveVerificationDiff(diff); err != nil {
+		t.Fatal(err)
+	}
+	gotDiff, err := s.GetVerificationDiff("verify-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotDiff.RunID != diff.RunID || gotDiff.BaseSHA != diff.BaseSHA || gotDiff.CandidateSHA != diff.CandidateSHA || !gotDiff.Available || gotDiff.Detail != diff.Detail || !reflect.DeepEqual(gotDiff.ChangedPaths, diff.ChangedPaths) || !reflect.DeepEqual(gotDiff.TestPaths, diff.TestPaths) || !reflect.DeepEqual(gotDiff.ProtectedPaths, diff.ProtectedPaths) || gotDiff.ChangedFiles != diff.ChangedFiles || gotDiff.ChangedLines != diff.ChangedLines || !gotDiff.ProtectedViolation {
+		t.Fatalf("verification diff=%+v, want %+v", gotDiff, diff)
+	}
+}
+
+func TestBudgetInvocationReservationIsAtomic(t *testing.T) {
+	s := openTempStore(t)
+	if err := s.CreateRun(store.Run{ID: "budget-root", TemplateID: "test", Status: store.RunStatusRunning, CWD: "/repo", RunDir: "/run", BudgetGroupID: "budget-root", BudgetMaxInvocations: 1}); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs <- s.BeginWorkerAttempt("budget-root", store.WorkerAttempt{ID: fmt.Sprintf("invocation-%d", i), RunID: "budget-root", StageID: fmt.Sprintf("stage-%d", i), Attempt: 1, Worker: "custom-agent", StartedAt: time.Now().UTC()}, true)
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	accepted := 0
+	for err := range errs {
+		if err == nil {
+			accepted++
+		}
+	}
+	if accepted != 1 {
+		t.Fatalf("accepted reservations=%d want 1", accepted)
+	}
+	budget, err := s.GetBudgetSnapshot("budget-root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if budget.Invocations != 1 {
+		t.Fatalf("invocations=%d want 1", budget.Invocations)
+	}
+}
+
+func TestActiveBudgetReservationIsAtomicWithAttemptCreation(t *testing.T) {
+	s := openTempStore(t)
+	if err := s.CreateRun(store.Run{ID: "active-root", TemplateID: "test", Status: store.RunStatusRunning, CWD: "/repo", RunDir: "/run", BudgetGroupID: "active-root", BudgetMaxActiveMS: 100}); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs <- s.BeginWorkerAttempt("active-root", store.WorkerAttempt{ID: fmt.Sprintf("active-%d", i), RunID: "active-root", StageID: fmt.Sprintf("stage-%d", i), Attempt: 1, Worker: "shell", StartedAt: time.Now().UTC(), ReservedActiveMS: 100}, false)
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	accepted := 0
+	for err := range errs {
+		if err == nil {
+			accepted++
+		}
+	}
+	if accepted != 1 {
+		t.Fatalf("accepted active reservations=%d want 1", accepted)
+	}
+	budget, err := s.GetBudgetSnapshot("active-root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts, err := s.ListWorkerAttempts("active-root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if budget.ReservedActiveMS != 100 || len(attempts) != 1 {
+		t.Fatalf("budget=%+v attempts=%+v", budget, attempts)
+	}
+}
+
+func TestChildRetryBudgetReservationCommitsWithChildAndRollsBackOnFailure(t *testing.T) {
+	s := openTempStore(t)
+	root := store.Run{ID: "budget-parent", TemplateID: "test", Status: store.RunStatusRunning, CWD: "/repo", RunDir: "/run/parent", BudgetGroupID: "budget-parent", BudgetMaxRepairs: 1}
+	if err := s.CreateRun(root); err != nil {
+		t.Fatal(err)
+	}
+	child := store.Run{ID: "budget-child", TemplateID: "test", Status: store.RunStatusRunning, CWD: "/repo", RunDir: "/run/child", ParentRunID: root.ID, BudgetGroupID: root.BudgetGroupID}
+	if err := s.CreateRunAndStageRuns(child, nil); err != nil {
+		t.Fatal(err)
+	}
+	failedChild := child
+	failedChild.RunDir = "/run/duplicate"
+	if err := s.CreateRunAndStageRuns(failedChild, nil); err == nil {
+		t.Fatal("duplicate child creation succeeded")
+	}
+	budget, err := s.GetBudgetSnapshot(root.BudgetGroupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if budget.Repairs != 1 || budget.MaxRepairs != 1 {
+		t.Fatalf("budget=%+v want one committed repair reservation", budget)
+	}
+	blocked := child
+	blocked.ID = "budget-child-2"
+	blocked.RunDir = "/run/child-2"
+	if err := s.CreateRunAndStageRuns(blocked, nil); err == nil || !strings.Contains(err.Error(), "repair budget exhausted") {
+		t.Fatalf("second repair error=%v, want exhausted", err)
+	}
+}
+
+func TestRecoverStaleWorkerAttemptChargesElapsedTime(t *testing.T) {
+	s := openTempStore(t)
+	if err := s.CreateRun(store.Run{ID: "stale-run", TemplateID: "test", Status: store.RunStatusRunning, CWD: "/repo", RunDir: "/run", BudgetGroupID: "stale-run", BudgetMaxActiveMS: 300000, BudgetMaxCostMicros: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateStageRuns([]store.StageRun{{ID: "stage-row", RunID: "stale-run", StageID: "implement", Worker: "custom-agent", Status: store.StageStatusRunning, Attempt: 1, Retries: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	if err := s.ReserveActive("stale-run", 300000); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartWorkerAttempt(store.WorkerAttempt{ID: "attempt-old", RunID: "stale-run", StageID: "implement", Attempt: 1, Worker: "custom-agent", EngineID: "old-engine", StartedAt: started, ReservedActiveMS: 300000, LogPath: "/run/logs/implement.log"}); err != nil {
+		t.Fatal(err)
+	}
+	finished := started.Add(2 * time.Minute)
+	if err := s.RecoverStaleWorkerAttempts("stale-run", finished); err != nil {
+		t.Fatal(err)
+	}
+	attempts, err := s.ListWorkerAttempts("stale-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget, err := s.GetBudgetSnapshot("stale-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(attempts) != 1 || attempts[0].Status != "interrupted" || attempts[0].ActiveMS != 120000 {
+		t.Fatalf("attempts=%+v", attempts)
+	}
+	if budget.ActiveMS != 120000 || budget.ReservedActiveMS != 0 || budget.StopReason != "worker returned unknown estimated cost" {
+		t.Fatalf("budget=%+v", budget)
+	}
+	stages, err := s.GetStageRuns("stale-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stages) != 1 || stages[0].Status != store.StageStatusReady {
+		t.Fatalf("stage after interrupted attempt=%+v", stages)
+	}
+}
+
+func TestWorkerHeartbeatPreventsFalseRecoveryAndOldAttemptCannotResetStage(t *testing.T) {
+	s := openTempStore(t)
+	if err := s.CreateRun(store.Run{ID: "heartbeat-run", TemplateID: "test", Status: store.RunStatusRunning, CWD: "/repo", RunDir: "/run", BudgetGroupID: "heartbeat-run", BudgetMaxActiveMS: 600000}); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	if err := s.CreateStageRuns([]store.StageRun{{ID: "heartbeat-stage", RunID: "heartbeat-run", StageID: "implement", Worker: "custom-agent", Status: store.StageStatusRunning, Attempt: 2, Retries: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartWorkerAttempt(store.WorkerAttempt{ID: "old-attempt", RunID: "heartbeat-run", StageID: "implement", Attempt: 1, Worker: "custom-agent", EngineID: "old", StartedAt: started, ReservedActiveMS: 600000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateWorkerAttemptHeartbeat("old-attempt", started.Add(59*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecoverStaleWorkerAttempts("heartbeat-run", started.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	attempts, err := s.ListWorkerAttempts("heartbeat-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stages, err := s.GetStageRuns("heartbeat-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(attempts) != 1 || attempts[0].Status != "running" || len(stages) != 1 || stages[0].Status != store.StageStatusRunning || stages[0].Attempt != 2 {
+		t.Fatalf("live heartbeat or newer stage attempt was changed: attempts=%+v stages=%+v", attempts, stages)
+	}
+}
+
+func TestStaleAttemptFinishRechecksHeartbeatAtomically(t *testing.T) {
+	s := openTempStore(t)
+	if err := s.CreateRun(store.Run{ID: "heartbeat-race", TemplateID: "test", Status: store.RunStatusRunning, CWD: "/repo", RunDir: "/run", BudgetGroupID: "heartbeat-race", BudgetMaxActiveMS: 600000}); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	if err := s.ReserveActive("heartbeat-race", 600000); err != nil {
+		t.Fatal(err)
+	}
+	attempt := store.WorkerAttempt{ID: "racing-attempt", RunID: "heartbeat-race", StageID: "implement", Attempt: 1, Worker: "shell", EngineID: "engine", StartedAt: started, ReservedActiveMS: 600000}
+	if err := s.StartWorkerAttempt(attempt); err != nil {
+		t.Fatal(err)
+	}
+	cutoff := started.Add(time.Minute)
+	if err := s.UpdateWorkerAttemptHeartbeat(attempt.ID, cutoff.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	finished := cutoff.Add(2 * time.Second)
+	attempt.FinishedAt = &finished
+	attempt.Status = "interrupted"
+	attempt.ActiveMS = finished.Sub(started).Milliseconds()
+	if err := s.FinishStaleWorkerAttempt("heartbeat-race", attempt, cutoff); !errors.Is(err, store.ErrWorkerAttemptHeartbeatFresh) {
+		t.Fatalf("finish stale attempt error=%v, want fresh heartbeat", err)
+	}
+	budget, err := s.GetBudgetSnapshot("heartbeat-race")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if budget.ActiveMS != 0 || budget.ReservedActiveMS != 600000 {
+		t.Fatalf("fresh worker attempt was charged or reservation released: %+v", budget)
 	}
 }
 
@@ -176,6 +447,9 @@ func TestRunWorkspaceFieldsMigrateAndPersist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`INSERT INTO runs (id, template_id, status, cwd, run_dir, created_at, updated_at) VALUES ('legacy-run', 't', 'failed', '/repo', '/runs/legacy-run', '2026-12-23T00:00:00Z', '2026-12-23T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -184,6 +458,17 @@ func TestRunWorkspaceFieldsMigrateAndPersist(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	legacyRun, err := s.GetRun("legacy-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyBudget, err := s.GetBudgetSnapshot(legacyRun.BudgetGroupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacyRun.BudgetGroupID != legacyRun.ID || legacyBudget.MaxActiveMS != 0 || legacyBudget.MaxInvocations != 0 {
+		t.Fatalf("legacy run budget was not backfilled as unlimited: run=%+v budget=%+v", legacyRun, legacyBudget)
+	}
 	run := store.Run{ID: "workspace", TemplateID: "t", Status: store.RunStatusRunning, CWD: "/worktrees/run", RepoPath: "/repos/project", WorktreePath: "/repos/project/.shuttle/worktrees/run", ReservedBranch: "shuttle/issue-42", RunDir: "/data/runs/workspace"}
 	if err := s.CreateRun(run); err != nil {
 		t.Fatal(err)
@@ -194,6 +479,29 @@ func TestRunWorkspaceFieldsMigrateAndPersist(t *testing.T) {
 	}
 	if got.RepoPath != run.RepoPath || got.WorktreePath != run.WorktreePath || got.ReservedBranch != run.ReservedBranch {
 		t.Fatalf("workspace metadata not persisted: %+v", got)
+	}
+}
+
+func TestReviewResultsPersistAsStructuredCycles(t *testing.T) {
+	s := openTempStore(t)
+	createRun(t, s, "review-run")
+	want := store.ReviewResult{RunID: "review-run", Cycle: 1, BaseSHA: "base", CandidateSHA: "candidate", Version: 1, Verdict: "request_changes", Summary: "fix check", Findings: []byte(`[{"title":"check"}]`), HumanRequest: "", Fingerprint: "fingerprint", Raw: `{"version":1}`, CreatedAt: time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)}
+	if err := s.SaveReviewResult(want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ListReviewResults("review-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Cycle != want.Cycle || got[0].Verdict != want.Verdict || string(got[0].Findings) != string(want.Findings) || got[0].CandidateSHA != want.CandidateSHA {
+		t.Fatalf("review results=%+v", got)
+	}
+	if err := s.SaveReviewResult(store.ReviewResult{RunID: "review-run", Cycle: 2, Version: 1, Verdict: "needs_human", Summary: "review invalid", Raw: "invalid"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.ListReviewResults("review-run")
+	if err != nil || len(got) != 2 || string(got[1].Findings) != "[]" {
+		t.Fatalf("nil findings should persist as an empty array: results=%+v err=%v", got, err)
 	}
 }
 

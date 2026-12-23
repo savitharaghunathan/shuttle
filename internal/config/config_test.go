@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/savitharaghunathan/shuttle/internal/config"
 )
@@ -52,6 +54,100 @@ func TestLoadDeliveryModeOverride(t *testing.T) {
 	}
 	if cfg.DeliveryMode != "patch" {
 		t.Fatalf("DeliveryMode=%q want patch", cfg.DeliveryMode)
+	}
+}
+
+func TestLoadNamedVerificationChecksAndLegacyFallback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shuttle.yaml")
+	data := []byte("test:\n  command: [\"legacy-test\"]\nverification:\n  compare_base: true\n  allow_preexisting_failures: true\n  protected_paths: [\"internal/auth/**\"]\n  max_changed_files: 12\n  max_diff_lines: 900\n  checks:\n    - name: unit\n      command: [\"go\", \"test\", \"./...\"]\n      timeout: 2m\n    - name: lint\n      command: [\"lint\"]\n      policy: optional\n")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := cfg.EffectiveVerificationChecks()
+	if len(checks) != 2 {
+		t.Fatalf("effective checks=%+v, want named checks only", checks)
+	}
+	if checks[0].Name != "unit" || checks[0].Policy != config.CheckPolicyRequired || checks[0].Timeout != 2*time.Minute {
+		t.Fatalf("unit check=%+v", checks[0])
+	}
+	if checks[1].Name != "lint" || checks[1].Policy != config.CheckPolicyOptional {
+		t.Fatalf("lint check=%+v", checks[1])
+	}
+	if !cfg.Verification.CompareBase || !cfg.Verification.AllowPreexistingFailures || cfg.Verification.MaxChangedFiles != 12 || cfg.Verification.MaxDiffLines != 900 || !reflect.DeepEqual(cfg.Verification.ProtectedPaths, []string{"internal/auth/**"}) {
+		t.Fatalf("verification policy=%+v", cfg.Verification)
+	}
+
+	legacyPath := filepath.Join(t.TempDir(), "shuttle.yaml")
+	if err := os.WriteFile(legacyPath, []byte("test:\n  command: [\"go\", \"test\", \"./...\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacyCfg, err := config.Load(legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyChecks := legacyCfg.EffectiveVerificationChecks()
+	if len(legacyChecks) != 1 || legacyChecks[0].Name != "test" || legacyChecks[0].Policy != config.CheckPolicyRequired || !reflect.DeepEqual(legacyChecks[0].Command, legacyCfg.Test.Command) {
+		t.Fatalf("legacy checks=%+v", legacyChecks)
+	}
+}
+
+func TestLoadRunBudgets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shuttle.yaml")
+	data := []byte("budgets:\n  max_active: 45m\n  max_invocations: 12\n  max_repairs: 2\n  max_estimated_cost_usd_micros: 9000000\n")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := config.BudgetConfig{MaxActive: 45 * time.Minute, MaxInvocations: 12, MaxRepairs: 2, MaxEstimatedCostUSDMicros: 9_000_000}
+	if cfg.Budgets != want {
+		t.Fatalf("budgets=%+v want %+v", cfg.Budgets, want)
+	}
+}
+
+func TestLoadRejectsInvalidVerificationConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{name: "empty command", yaml: "verification:\n  checks:\n    - name: unit\n", want: "command is required"},
+		{name: "invalid policy", yaml: "verification:\n  checks:\n    - name: unit\n      command: [\"true\"]\n      policy: maybe\n", want: "invalid policy"},
+		{name: "duplicate name", yaml: "verification:\n  checks:\n    - name: unit\n      command: [\"true\"]\n    - name: unit\n      command: [\"true\"]\n", want: "duplicate verification check name"},
+		{name: "invalid protected glob", yaml: "verification:\n  protected_paths: [\"[\"]\n", want: "invalid protected path pattern"},
+		{name: "negative budget", yaml: "budgets:\n  max_invocations: -1\n", want: "budget limits must be non-negative"},
+		{name: "sub-millisecond active limit", yaml: "budgets:\n  max_active: 1ns\n", want: "at least 1ms"},
+		{name: "too many review repairs", yaml: "review_repair:\n  enabled: true\n  max_repairs: 3\n", want: "between 0 and 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "shuttle.yaml")
+			if err := os.WriteFile(path, []byte(tc.yaml), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := config.Load(path); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Load error=%v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestReviewRepairDefaultsToTwoRepairsWhenEnabled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shuttle.yaml")
+	if err := os.WriteFile(path, []byte("review_repair:\n  enabled: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.ReviewRepair.Enabled || cfg.ReviewRepair.MaxRepairs != 2 {
+		t.Fatalf("review repair config=%+v, want enabled with two repairs", cfg.ReviewRepair)
 	}
 }
 

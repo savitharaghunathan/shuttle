@@ -457,6 +457,7 @@ components:
         retries: { type: integer }
         summary: { type: string, nullable: true }
         log_path: { type: string, nullable: true }
+        approval_wait_ms: { type: integer }
     Run:
       type: object
       properties:
@@ -476,6 +477,19 @@ components:
         current_stage: { type: string }
         outputs_mode: { type: string }
         delivery_mode: { type: string, enum: [pr, branch, patch] }
+        verification_results:
+          type: array
+          items: { $ref: "#/components/schemas/VerificationResult" }
+        verification_diff:
+          $ref: "#/components/schemas/VerificationDiff"
+        review_results:
+          type: array
+          items: { $ref: "#/components/schemas/ReviewResult" }
+        budget:
+          $ref: "#/components/schemas/BudgetSnapshot"
+        worker_attempts:
+          type: array
+          items: { $ref: "#/components/schemas/WorkerAttempt" }
         warnings:
           type: array
           items: { type: string }
@@ -483,6 +497,104 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Stage"
+    BudgetSnapshot:
+      type: object
+      required: [group_id, active_ms, reserved_active_ms, remaining_active_ms, invocations, remaining_invocations, repairs, remaining_repairs, cost_micros, remaining_cost_micros, cost_known, approval_wait_ms]
+      properties:
+        group_id: { type: string }
+        max_active_ms: { type: integer }
+        active_ms: { type: integer }
+        reserved_active_ms: { type: integer }
+        remaining_active_ms: { type: integer, nullable: true }
+        max_invocations: { type: integer }
+        invocations: { type: integer }
+        remaining_invocations: { type: integer, nullable: true }
+        max_repairs: { type: integer }
+        repairs: { type: integer }
+        remaining_repairs: { type: integer, nullable: true }
+        max_cost_micros: { type: integer, description: Estimated USD cost in millionths }
+        cost_micros: { type: integer, description: Estimated USD cost in millionths }
+        remaining_cost_micros: { type: integer, nullable: true, description: Null when unlimited or cost is unknown }
+        cost_known: { type: boolean }
+        approval_wait_ms: { type: integer }
+        stop_reason: { type: string }
+    WorkerAttempt:
+      type: object
+      required: [id, run_id, stage_id, attempt, worker, started_at, status, active_ms, log_path]
+      properties:
+        id: { type: string }
+        run_id: { type: string }
+        stage_id: { type: string }
+        attempt: { type: integer }
+        worker: { type: string }
+        agent: { type: string }
+        model: { type: string }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+        status: { type: string, enum: [running, succeeded, failed, cancelled, timed_out, interrupted] }
+        active_ms: { type: integer }
+        input_tokens: { type: integer, nullable: true }
+        output_tokens: { type: integer, nullable: true }
+        estimated_cost_usd_micros: { type: integer, nullable: true }
+        log_path: { type: string }
+    VerificationResult:
+      type: object
+      required: [run_id, check_name, phase, sha, command, outcome, duration_ms, log_path]
+      properties:
+        run_id: { type: string }
+        check_name: { type: string }
+        phase: { type: string, enum: [base, candidate] }
+        sha: { type: string }
+        command:
+          type: array
+          items: { type: string }
+        outcome: { type: string, enum: [passed, failed, timed_out, skipped, unavailable] }
+        classification: { type: string }
+        duration_ms: { type: integer }
+        exit_code: { type: integer, nullable: true }
+        log_path: { type: string }
+        approval_wait_ms: { type: integer }
+        detail: { type: string }
+    VerificationDiff:
+      type: object
+      required: [run_id, base_sha, candidate_sha, available, changed_paths, test_paths, protected_paths, changed_files, changed_lines, protected_violation, limits_exceeded]
+      properties:
+        run_id: { type: string }
+        base_sha: { type: string }
+        candidate_sha: { type: string }
+        available: { type: boolean }
+        detail: { type: string }
+        changed_paths:
+          type: array
+          items: { type: string }
+        test_paths:
+          type: array
+          items: { type: string }
+        protected_paths:
+          type: array
+          items: { type: string }
+        changed_files: { type: integer }
+        changed_lines: { type: integer }
+        max_changed_files: { type: integer }
+        max_diff_lines: { type: integer }
+        protected_violation: { type: boolean }
+        limits_exceeded: { type: boolean }
+    ReviewResult:
+      type: object
+      required: [run_id, cycle, base_sha, candidate_sha, version, verdict, summary, findings, raw, created_at]
+      properties:
+        run_id: { type: string }
+        cycle: { type: integer }
+        base_sha: { type: string }
+        candidate_sha: { type: string }
+        version: { type: integer }
+        verdict: { type: string, enum: [pass, request_changes, needs_human] }
+        summary: { type: string }
+        findings: { type: array, items: { type: object } }
+        human_request: { type: string }
+        fingerprint: { type: string }
+        raw: { type: string }
+        created_at: { type: string, format: date-time }
     RepoList:
       type: object
       required: [repos]

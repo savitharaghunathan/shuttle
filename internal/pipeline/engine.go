@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -51,6 +52,8 @@ type Engine struct {
 
 	// RetryBackoff is the fixed delay between retry attempts (default 2s).
 	RetryBackoff time.Duration
+	Now          func() time.Time
+	engineID     string
 
 	// Progress receives live stage announcements and worker output.
 	Progress io.Writer
@@ -87,12 +90,21 @@ func NewEngine(s *store.Store, reg *worker.Registry, cfg *config.Config) *Engine
 		Cfg:          cfg,
 		Worktrees:    NewWorktreeManager(),
 		RetryBackoff: 2 * time.Second,
+		Now:          time.Now,
+		engineID:     uuid.NewString(),
 		pipelines:    make(map[string]*Pipeline),
 		specPaths:    make(map[string]string),
 		runOpts:      make(map[string]runOptions),
 		cancels:      make(map[string]context.CancelFunc),
 		startWarn:    make(map[string][]string),
 	}
+}
+
+func (e *Engine) now() time.Time {
+	if e.Now != nil {
+		return e.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 func (e *Engine) SetRemoteRegistry(reg *worker.Registry) {
@@ -156,6 +168,11 @@ func (e *Engine) EnsurePipeline(runID string) error {
 func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 	if err := e.validateLocalWorkerPolicy(); err != nil {
 		return "", err
+	}
+	if e.Cfg != nil {
+		if err := e.Cfg.Validate(); err != nil {
+			return "", fmt.Errorf("validate config: %w", err)
+		}
 	}
 	deliveryMode := p.DeliveryMode
 	if deliveryMode == "" && e.Cfg != nil {
@@ -246,11 +263,26 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 		targetBranch = ""
 	}
 
-	// Validate parent run exists (if provided) before creating the new run.
+	budgetGroupID := runID
+	budgetMaxActiveMS := e.Cfg.Budgets.MaxActive.Milliseconds()
+	budgetMaxInvocations := e.Cfg.Budgets.MaxInvocations
+	budgetMaxRepairs := e.Cfg.Budgets.MaxRepairs
+	budgetMaxCostMicros := e.Cfg.Budgets.MaxEstimatedCostUSDMicros
+	// Child retries share their parent's persisted limits and counters.
 	if p.ParentRunID != "" {
-		if _, err := e.Store.GetRun(p.ParentRunID); err != nil {
+		parent, err := e.Store.GetRun(p.ParentRunID)
+		if err != nil {
 			return "", fmt.Errorf("parent run %s: %w", p.ParentRunID, err)
 		}
+		budgetGroupID = parent.BudgetGroupID
+		budget, err := e.Store.GetBudgetSnapshot(budgetGroupID)
+		if err != nil {
+			return "", err
+		}
+		budgetMaxActiveMS = budget.MaxActiveMS
+		budgetMaxInvocations = budget.MaxInvocations
+		budgetMaxRepairs = budget.MaxRepairs
+		budgetMaxCostMicros = budget.MaxCostMicros
 	}
 
 	startWarnings, err := e.concurrentIssueWarnings(p.IssueRef)
@@ -342,6 +374,8 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 		CWD: workerCWD, RepoPath: repoPath, WorktreePath: worktreePath, ReservedBranch: reservedBranch,
 		RunDir: runDir, Agent: resolvedAgent, Model: p.Model,
 		IssueRef: p.IssueRef, ParentRunID: p.ParentRunID, Remote: p.Remote, DeliveryMode: deliveryMode, BaseSHA: baseSHA,
+		BudgetGroupID: budgetGroupID, BudgetMaxActiveMS: budgetMaxActiveMS, BudgetMaxInvocations: budgetMaxInvocations,
+		BudgetMaxRepairs: budgetMaxRepairs, BudgetMaxCostMicros: budgetMaxCostMicros,
 	}, stageRuns); err != nil {
 		if worktreePath != "" {
 			manager := e.Worktrees
@@ -417,6 +451,9 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("get run: %w", err)
 	}
+	if err := e.Store.RecoverStaleWorkerAttempts(run.BudgetGroupID, e.now()); err != nil {
+		return false, err
+	}
 
 	if isRunTerminal(run.Status) {
 		return true, nil
@@ -485,6 +522,8 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			}
 			e.progressf("⏸ stage %s waiting for approval\n", sid)
 			sr.Status = store.StageStatusWaitingApproval
+			approvalStarted := e.now()
+			sr.ApprovalStartedAt = &approvalStarted
 			if err := e.Store.UpdateStage(sr); err != nil {
 				return false, fmt.Errorf("set stage %s waiting_approval: %w", sid, err)
 			}
@@ -553,6 +592,33 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			return true, nil
 		}
 		rctx.ArtifactBodies = bodies
+		if sid == "review" {
+			rctx.BaseSHA = run.BaseSHA
+			rctx.CandidateSHA = run.CandidateSHA
+			rctx.ReviewRepairEnabled = e.Cfg.ReviewRepair.Enabled
+			rctx.ReviewDiff, _, err = candidateReviewDiff(ctx, run)
+			if err != nil {
+				return false, err
+			}
+			verification, listErr := e.Store.ListVerificationResults(runID)
+			if listErr != nil {
+				return false, listErr
+			}
+			verificationJSON, marshalErr := json.MarshalIndent(verification, "", "  ")
+			if marshalErr != nil {
+				return false, marshalErr
+			}
+			rctx.VerificationEvidence = string(verificationJSON)
+			reviews, listErr := e.Store.ListReviewResults(runID)
+			if listErr != nil {
+				return false, listErr
+			}
+			var history strings.Builder
+			for _, prior := range reviews {
+				fmt.Fprintf(&history, "Cycle %d, base %s, candidate %s, verdict %s: %s\nFindings: %s\nHuman request: %s\n\n", prior.Cycle, prior.BaseSHA, prior.CandidateSHA, prior.Verdict, prior.Summary, string(prior.Findings), prior.HumanRequest)
+			}
+			rctx.ReviewHistory = history.String()
+		}
 		if stageDef != nil && strings.Contains(stageDef.Prompt, "{{.ArtifactBodies.spec}}") && strings.TrimSpace(bodies["spec"]) == "" {
 			sr.Status = store.StageStatusFailed
 			msg := "task spec is empty; provide a non-empty --spec file or issue body before starting the agent"
@@ -640,8 +706,12 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 		}
 		allowUnverified := e.Cfg.Test.AllowUnverified
 		legacyTrue := len(renderedCmd) == 1 && renderedCmd[0] == "true"
-		if sid == "test" && (len(renderedCmd) == 0 || legacyTrue) {
+		namedChecksConfigured := len(e.Cfg.Verification.Checks) > 0
+		if sid == "test" && !namedChecksConfigured && (len(renderedCmd) == 0 || legacyTrue) {
 			msg := "verification skipped: test.command is not configured or is the legacy true placeholder; set a real test.command in shuttle.yaml"
+			if err := e.Store.SaveVerificationResult(store.VerificationResult{RunID: runID, CheckName: "test", Phase: "candidate", SHA: run.CandidateSHA, Command: renderedCmd, Outcome: "skipped", Classification: "skipped", LogPath: filepath.Join(run.RunDir, "logs", "test.log"), Detail: msg}); err != nil {
+				return false, err
+			}
 			if strings.HasSuffix(run.TemplateID, "-headless") && !allowUnverified {
 				return e.failStage(runID, sr, "required verification is not configured; set test.command in shuttle.yaml before a headless run")
 			}
@@ -678,6 +748,10 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 		if err := e.Store.UpdateStage(sr); err != nil {
 			return false, fmt.Errorf("set stage %s running: %w", sid, err)
 		}
+		reservedActiveMS, costTracked, budgetErr := e.reserveWorkerBudget(run, sr.Worker, w, sr.TimeoutMS, localDelivery)
+		if budgetErr != nil {
+			return e.failStage(runID, sr, budgetErr.Error())
+		}
 
 		runCtx, runCancel := context.WithCancel(ctx)
 		e.mu.Lock()
@@ -686,8 +760,8 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 
 		execCtx := runCtx
 		var tCancel context.CancelFunc
-		if sr.TimeoutMS != nil && *sr.TimeoutMS > 0 {
-			execCtx, tCancel = context.WithTimeout(runCtx, time.Duration(*sr.TimeoutMS)*time.Millisecond)
+		if timeout := effectiveAttemptTimeout(sr.TimeoutMS, reservedActiveMS); timeout > 0 {
+			execCtx, tCancel = context.WithTimeout(runCtx, timeout)
 		}
 		cancelExec := func() {
 			if tCancel != nil {
@@ -743,7 +817,39 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 
 		var result worker.Result
 		var execErr error
-		if localDelivery {
+		attemptStarted := e.now()
+		attempt := store.WorkerAttempt{
+			ID: uuid.NewString(), RunID: runID, StageID: sid, Attempt: sr.Attempt, Worker: sr.Worker,
+			Agent: opts.Agent, Model: opts.Model, EngineID: e.engineID, StartedAt: attemptStarted,
+			Status: "running", LogPath: req.LogPath, ReservedActiveMS: reservedActiveMS, CostTracked: costTracked,
+		}
+		if err := e.Store.BeginWorkerAttempt(run.BudgetGroupID, attempt, costTracked); err != nil {
+			cancelExec()
+			runCancel()
+			return e.failStage(runID, sr, err.Error())
+		}
+		heartbeatStop := make(chan struct{})
+		heartbeatDone := make(chan error, 1)
+		go func(attemptID string) {
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-heartbeatStop:
+					heartbeatDone <- nil
+					return
+				case <-ticker.C:
+					if err := e.Store.UpdateWorkerAttemptHeartbeat(attemptID, e.now()); err != nil {
+						heartbeatDone <- err
+						runCancel()
+						return
+					}
+				}
+			}
+		}(attempt.ID)
+		if sid == "test" && (namedChecksConfigured || len(renderedCmd) > 0) {
+			result, execErr = e.runVerificationStage(execCtx, run, branch, renderedCmd, rctx, stageDef != nil && stageDef.Network)
+		} else if localDelivery {
 			result.Summary, execErr = deliverLocal(execCtx, run, branch)
 			if execErr == nil {
 				result.Status = worker.StatusSucceeded
@@ -752,8 +858,48 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			result, execErr = w.Execute(execCtx, req)
 		}
 		runCtxErr := runCtx.Err()
+		close(heartbeatStop)
+		heartbeatErr := <-heartbeatDone
+		if heartbeatErr != nil && execErr == nil {
+			execErr = fmt.Errorf("heartbeat worker attempt: %w", heartbeatErr)
+		}
 		cancelExec()
 		runCancel()
+		attemptFinished := e.now()
+		attempt.FinishedAt = &attemptFinished
+		attempt.ActiveMS = attemptFinished.Sub(attemptStarted).Milliseconds()
+		if attempt.ActiveMS < 0 {
+			attempt.ActiveMS = 0
+		}
+		attempt.InputTokens = result.InputTokens
+		attempt.OutputTokens = result.OutputTokens
+		attempt.EstimatedCostMicros = result.EstimatedCostMicros
+		switch {
+		case errors.Is(execErr, context.DeadlineExceeded) || errors.Is(runCtxErr, context.DeadlineExceeded):
+			attempt.Status = "timed_out"
+		case errors.Is(execErr, context.Canceled) || errors.Is(runCtxErr, context.Canceled):
+			attempt.Status = "cancelled"
+		case execErr != nil || result.Status == worker.StatusFailed:
+			attempt.Status = "failed"
+		default:
+			attempt.Status = "succeeded"
+		}
+		if attempt.Status == "timed_out" && reservedActiveMS > 0 && (sr.TimeoutMS == nil || *sr.TimeoutMS >= reservedActiveMS) {
+			if err := e.Store.SetBudgetStopReason(run.BudgetGroupID, "active-time budget exhausted"); err != nil {
+				return false, err
+			}
+		}
+		if err := e.Store.FinishWorkerAttempt(run.BudgetGroupID, attempt); err != nil {
+			return false, err
+		}
+		budget, err := e.Store.GetBudgetSnapshot(run.BudgetGroupID)
+		if err != nil {
+			return false, err
+		}
+		if budget.StopReason != "" {
+			result.Status = worker.StatusFailed
+			execErr = fmt.Errorf("run budget stopped: %s", budget.StopReason)
+		}
 		if errors.Is(runCtxErr, context.Canceled) {
 			return true, context.Canceled
 		}
@@ -771,6 +917,21 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 					return false, err
 				}
 			} else {
+				if sid == "test" && e.Cfg.ReviewRepair.Enabled && stageByID["review"].StageID == "review" {
+					msg := result.Summary
+					if execErr != nil {
+						msg = execErr.Error()
+					}
+					sr.Status = store.StageStatusSucceeded
+					sr.Summary = &msg
+					logPath := filepath.Join(run.RunDir, "logs", sid+".log")
+					sr.LogPath = &logPath
+					if err := e.Store.UpdateStage(sr); err != nil {
+						return false, err
+					}
+					dispatched++
+					continue
+				}
 				sr.Status = store.StageStatusFailed
 				msg := result.Summary
 				if execErr != nil {
@@ -792,6 +953,19 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 				return true, nil
 			}
 		} else {
+			if sid == "review" && e.Cfg.ReviewRepair.Enabled {
+				restart, blocked, reviewResult, reviewErr := e.processStructuredReview(ctx, run, branch, sr, result.Summary)
+				if reviewErr != nil {
+					return false, reviewErr
+				}
+				if blocked {
+					return true, nil
+				}
+				if restart {
+					return false, nil
+				}
+				result.Summary = reviewMarkdown(reviewResult)
+			}
 			if stageDef != nil {
 				if err := finalizeStageOutputs(run.RunDir, sid, stageDef.Outputs, &result, IsStrictOutputTemplate(run.TemplateID)); err != nil {
 					sr.Status = store.StageStatusFailed
@@ -1048,6 +1222,9 @@ func (e *Engine) Approve(runID, stageID, message string) error {
 				return fmt.Errorf("resolve candidate branch: %w", err)
 			}
 			if err := verifyRunCandidate(run, branch); err != nil {
+				if err := e.closeApprovalWait(&sr); err != nil {
+					return fmt.Errorf("close approval wait for %s: %w", stageID, err)
+				}
 				reason := fmt.Sprintf("cannot approve changed candidate: %v", err)
 				run.CheckedSHA = ""
 				run.ApprovedSHA = ""
@@ -1075,6 +1252,9 @@ func (e *Engine) Approve(runID, stageID, message string) error {
 			if err := e.Store.UpdateRunCommits(runID, run); err != nil {
 				return err
 			}
+		}
+		if err := e.closeApprovalWait(&sr); err != nil {
+			return fmt.Errorf("close approval wait for %s: %w", stageID, err)
 		}
 		sr.Status = store.StageStatusSucceeded
 		sr.Summary = &message
@@ -1110,6 +1290,9 @@ func (e *Engine) Reject(runID, stageID, message string) error {
 		if sr.Status != store.StageStatusWaitingApproval {
 			return fmt.Errorf("stage %q status is %s, not waiting_approval", stageID, sr.Status)
 		}
+		if err := e.closeApprovalWait(&sr); err != nil {
+			return fmt.Errorf("close approval wait for %s: %w", stageID, err)
+		}
 		sr.Status = store.StageStatusRejected
 		sr.Summary = &message
 		if err := e.Store.UpdateStage(sr); err != nil {
@@ -1144,7 +1327,15 @@ func (e *Engine) Cancel(runID string) error {
 			if err := e.Store.UpdateStage(sr); err != nil {
 				return err
 			}
-		case store.StageStatusPending, store.StageStatusReady, store.StageStatusWaitingApproval:
+		case store.StageStatusWaitingApproval:
+			if err := e.closeApprovalWait(&sr); err != nil {
+				return err
+			}
+			sr.Status = store.StageStatusSkipped
+			if err := e.Store.UpdateStage(sr); err != nil {
+				return err
+			}
+		case store.StageStatusPending, store.StageStatusReady:
 			sr.Status = store.StageStatusSkipped
 			if err := e.Store.UpdateStage(sr); err != nil {
 				return err

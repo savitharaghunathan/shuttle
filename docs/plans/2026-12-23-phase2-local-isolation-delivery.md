@@ -10,7 +10,7 @@
 
 - Base: `origin/main` at `7e86484`, including merged PR #38.
 - Branch: `feat/phase2-isolation-delivery`.
-- Worktree: `/Users/savee/local_dev/shuttle/.worktrees/phase2-isolation-delivery`.
+- Worktree: `.worktrees/phase2-isolation-delivery`.
 - Preserve the main checkout's existing untracked `docs/plans/2026-12-22-local-factory.md`.
 - Use incremental conventional commits with `git commit -s`; do not use `-S`; do not add co-author or AI attribution.
 - Keep tests for concurrent reservation and worker behavior race-safe.

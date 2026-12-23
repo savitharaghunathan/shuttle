@@ -11,8 +11,8 @@
 Register an existing git checkout as the agent working directory for issue-driven runs, without cloning or relocating the repo.
 
 ```bash
-shuttle import repo --path /Users/savee/local_dev/test org/repo
-cd /Users/savee/local_dev/test && shuttle import repo .
+shuttle import repo --path /path/to/existing-repo org/repo
+cd /path/to/existing-repo && shuttle import repo .
 ```
 
 ## Non-goals
@@ -76,7 +76,7 @@ shuttle import repo .
 
 ```
 imported: org/repo
-path: /Users/savee/local_dev/test
+path: /path/to/existing-repo
 ```
 
 ## Error cases
