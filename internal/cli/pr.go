@@ -108,7 +108,7 @@ func newPROpenCommand(out, errOut io.Writer, runner ghRunner) *cobra.Command {
 			if err := verifyPRHead(cmd.Context(), runner, cwd, ownerRepo, prURL, head.Hash().String()); err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "pr: %s\n", prURL)
+			fmt.Fprintf(out, "pr: %s\nverified-head: %s\n", prURL, head.Hash().String())
 			return nil
 		},
 	}

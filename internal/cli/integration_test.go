@@ -150,7 +150,7 @@ func TestE2EDrySDLC(t *testing.T) {
 		"stage: plan\tstatus: succeeded",
 		"stage: design\tstatus: succeeded",
 		"stage: implement\tstatus: succeeded",
-		"stage: test\tstatus: skipped",
+		"stage: test\tstatus: succeeded",
 		"stage: review\tstatus: succeeded",
 		"stage: approve_ship\tstatus: waiting_approval",
 		"stage: ship\tstatus: pending",

@@ -307,7 +307,7 @@ func TestRetryFromFailedSetsParent(t *testing.T) {
 	p := &Pipeline{ID: "t", Stages: []Stage{{ID: "impl", Worker: "fake"}}}
 	eng.TemplateLoader = func(id string) (*Pipeline, error) { return p, nil }
 	ctx := context.Background()
-	parent, _ := eng.StartRun(ctx, StartParams{TemplateID: "t", Pipeline: p, CWD: dir, SpecContent: "do the thing"})
+	parent, _ := eng.StartRun(ctx, StartParams{TemplateID: "t", Pipeline: p, CWD: dir, SpecContent: "do the thing", BaseSHA: "original-base-sha"})
 	_ = eng.RunUntilBlockOrDone(ctx, parent)
 	// force parent to failed for the guard
 	_ = eng.Store.UpdateRunStatus(parent, store.RunStatusFailed)
@@ -319,6 +319,9 @@ func TestRetryFromFailedSetsParent(t *testing.T) {
 	child, _ := eng.Store.GetRun(res.RunID)
 	if child.ParentRunID != parent {
 		t.Fatalf("parent=%q want %q", child.ParentRunID, parent)
+	}
+	if child.BaseSHA != "original-base-sha" {
+		t.Fatalf("retry base=%q want original base original-base-sha", child.BaseSHA)
 	}
 	if child.Agent != "shell" {
 		t.Fatalf("agent override not applied: %q", child.Agent)

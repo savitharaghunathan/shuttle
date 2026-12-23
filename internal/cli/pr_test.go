@@ -44,7 +44,7 @@ func TestPROpenExistingPRSkipsCreate(t *testing.T) {
 	if !reflect.DeepEqual(runner.calls[1], []string{"pr", "view", "https://github.com/acme/widget/pull/11", "-R", "acme/widget", "--json", "headRefOid"}) {
 		t.Fatalf("call[1]=%v", runner.calls[1])
 	}
-	if got := out.String(); got != "pr: https://github.com/acme/widget/pull/11\n" {
+	if got := out.String(); !strings.Contains(got, "pr: https://github.com/acme/widget/pull/11\nverified-head: ") {
 		t.Fatalf("out=%q", got)
 	}
 }
@@ -81,7 +81,7 @@ func TestPROpenCreatesWhenNoExistingPR(t *testing.T) {
 	if !reflect.DeepEqual(runner.calls[2], []string{"pr", "view", "https://github.com/acme/widget/pull/12", "-R", "acme/widget", "--json", "headRefOid"}) {
 		t.Fatalf("call[2]=%v", runner.calls[2])
 	}
-	if got := out.String(); got != "pr: https://github.com/acme/widget/pull/12\n" {
+	if got := out.String(); !strings.Contains(got, "pr: https://github.com/acme/widget/pull/12\nverified-head: ") {
 		t.Fatalf("out=%q", got)
 	}
 }

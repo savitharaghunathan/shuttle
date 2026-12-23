@@ -260,7 +260,7 @@ func TestConcurrentLocalAndRemoteRunsUseTheirOwnRegistries(t *testing.T) {
 	}
 }
 
-func TestCandidateSHAIsSameForCheckApprovalAndDelivery(t *testing.T) {
+func TestCustomDeliveryWorkerDoesNotClaimDeliveredSHA(t *testing.T) {
 	dir := setupRepoWithOrigin(t, "shuttle/issue-42")
 	eng, _ := newTestEngine(t, map[string]worker.Result{
 		"implement": {Status: worker.StatusSucceeded, Summary: "implemented"},
@@ -298,8 +298,17 @@ func TestCandidateSHAIsSameForCheckApprovalAndDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.ApprovedSHA != run.CandidateSHA || run.DeliveredSHA != run.CandidateSHA {
+	if run.ApprovedSHA != run.CandidateSHA || run.DeliveredSHA != "" {
 		t.Fatalf("candidate=%q checked=%q approved=%q delivered=%q", run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA)
+	}
+}
+
+func TestVerifiedDeliveryEvidenceMustMatchCandidate(t *testing.T) {
+	if got, ok := verifiedDeliverySHA("pr: https://example.test/pull/1\nverified-head: abc123\n"); !ok || got != "abc123" {
+		t.Fatalf("verifiedDeliverySHA() = %q, %v", got, ok)
+	}
+	if got, ok := verifiedDeliverySHA("custom ship succeeded"); ok || got != "" {
+		t.Fatalf("custom delivery unexpectedly provided evidence: %q, %v", got, ok)
 	}
 }
 
@@ -343,7 +352,7 @@ func TestSkippedCheckIsNotRecordedAsCheckedCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.CheckedSHA != "" || run.ApprovedSHA != run.CandidateSHA || run.DeliveredSHA != run.CandidateSHA {
+	if run.CheckedSHA != "" || run.ApprovedSHA != run.CandidateSHA || run.DeliveredSHA != "" {
 		t.Fatalf("candidate=%q checked=%q approved=%q delivered=%q", run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA)
 	}
 }

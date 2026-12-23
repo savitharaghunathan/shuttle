@@ -312,6 +312,7 @@ func (e *Engine) RetryPrepare(ctx context.Context, runID string, p RetryParams) 
 		IssueRef:    parent.IssueRef,
 		ParentRunID: parent.ID,
 		Remote:      parent.Remote,
+		BaseSHA:     parent.BaseSHA,
 	})
 	if err != nil {
 		return RetryResult{}, err

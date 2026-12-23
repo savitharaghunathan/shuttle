@@ -33,6 +33,7 @@ type StartParams struct {
 	IssueRef    string
 	ParentRunID string
 	Remote      bool
+	BaseSHA     string
 }
 
 type Engine struct {
@@ -63,6 +64,17 @@ type runOptions struct {
 	Agent  string
 	Model  string
 	Remote bool
+}
+
+func verifiedDeliverySHA(summary string) (string, bool) {
+	const prefix = "verified-head: "
+	for _, line := range strings.Split(summary, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			sha := strings.TrimSpace(strings.TrimPrefix(line, prefix))
+			return sha, sha != ""
+		}
+	}
+	return "", false
 }
 
 func NewEngine(s *store.Store, reg *worker.Registry, cfg *config.Config) *Engine {
@@ -197,8 +209,8 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 	if resolvedAgent == "" {
 		resolvedAgent = e.Cfg.DefaultWorker
 	}
-	baseSHA := ""
-	if isGitRepo(p.CWD) {
+	baseSHA := p.BaseSHA
+	if baseSHA == "" && isGitRepo(p.CWD) {
 		baseSHA, err = getHeadCommit(p.CWD)
 		if err != nil {
 			return "", fmt.Errorf("read base commit: %w", err)
@@ -726,9 +738,14 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 				if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
 					return e.failStage(runID, sr, "candidate changed during publication: "+err.Error())
 				}
-				run.DeliveredSHA = run.CandidateSHA
-				if err := e.Store.UpdateRunCommits(runID, run); err != nil {
-					return false, err
+				if verifiedSHA, found := verifiedDeliverySHA(result.Summary); found {
+					if verifiedSHA != run.CandidateSHA {
+						return e.failStage(runID, sr, fmt.Sprintf("pull request head %s does not match candidate %s", verifiedSHA, run.CandidateSHA))
+					}
+					run.DeliveredSHA = verifiedSHA
+					if err := e.Store.UpdateRunCommits(runID, run); err != nil {
+						return false, err
+					}
 				}
 			}
 			if sid == "test" && run.CandidateSHA != "" {
