@@ -177,35 +177,17 @@ func (e *Engine) ResumePrepare(ctx context.Context, runID string) error {
 		byID[sr.StageID] = sr
 	}
 
-	candidateDrifted := false
-	if run.CandidateSHA != "" {
-		branch, err := issue.ResolveBranch(run.IssueRef, run.ID, run.ParentRunID, func(id string) (string, string, string, error) {
-			parent, err := e.Store.GetRun(id)
-			if err != nil {
-				return "", "", "", err
-			}
-			return parent.IssueRef, parent.ID, parent.ParentRunID, nil
-		})
-		if err != nil {
-			return fmt.Errorf("resolve candidate branch on resume: %w", err)
-		}
-		remoteSHA, found, err := getRemoteBranchCommit(run.CWD, branch)
-		if err != nil {
-			return fmt.Errorf("check candidate branch on resume: %w", err)
-		}
-		if !found || remoteSHA != run.CandidateSHA {
-			candidateDrifted = true
-		} else if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
-			candidateDrifted = true
-		}
-		if candidateDrifted {
-			run.CandidateSHA = ""
-			run.CheckedSHA = ""
-			run.ApprovedSHA = ""
-			run.DeliveredSHA = ""
-			if err := e.Store.UpdateRunCommits(runID, run); err != nil {
-				return fmt.Errorf("invalidate stale candidate evidence: %w", err)
-			}
+	candidateDrifted, err := e.prepareRunWorkspace(ctx, &run)
+	if err != nil {
+		return err
+	}
+	if candidateDrifted {
+		run.CandidateSHA = ""
+		run.CheckedSHA = ""
+		run.ApprovedSHA = ""
+		run.DeliveredSHA = ""
+		if err := e.Store.UpdateRunCommits(runID, run); err != nil {
+			return fmt.Errorf("invalidate stale candidate evidence: %w", err)
 		}
 	}
 
@@ -271,6 +253,92 @@ func (e *Engine) ResumePrepare(ctx context.Context, runID string) error {
 	}
 	// refresh cached pipeline/runOpts already done by EnsurePipeline
 	return nil
+}
+
+func (e *Engine) prepareRunWorkspace(ctx context.Context, run *store.Run) (bool, error) {
+	if run.WorktreePath == "" {
+		return false, nil
+	}
+	repoPath := run.RepoPath
+	if repoPath == "" {
+		repoPath = run.CWD
+	}
+	branch := run.ReservedBranch
+	if branch == "" {
+		var err error
+		branch, err = issue.ResolveBranch(run.IssueRef, run.ID, run.ParentRunID, func(id string) (string, string, string, error) {
+			parent, err := e.Store.GetRun(id)
+			if err != nil {
+				return "", "", "", err
+			}
+			return parent.IssueRef, parent.ID, parent.ParentRunID, nil
+		})
+		if err != nil {
+			return false, fmt.Errorf("resolve candidate branch on resume: %w", err)
+		}
+	}
+
+	exists, err := WorktreePathExists(run.WorktreePath)
+	if err != nil {
+		return false, fmt.Errorf("inspect saved run worktree: %w", err)
+	}
+	remoteSHA, found := "", false
+	if run.CandidateSHA != "" {
+		if run.DeliveryMode == "branch" || run.DeliveryMode == "patch" {
+			remoteSHA, found = run.CandidateSHA, true
+		} else {
+			remoteSHA, found, err = getRemoteBranchCommit(repoPath, branch)
+			if err != nil {
+				return false, fmt.Errorf("check candidate branch on resume: %w", err)
+			}
+		}
+	}
+	candidateDrifted := run.CandidateSHA != "" && (!found || remoteSHA != run.CandidateSHA)
+	if exists && run.CandidateSHA != "" && !candidateDrifted {
+		if err := verifyRunCandidate(*run, branch); err != nil {
+			candidateDrifted = true
+		}
+	}
+	if exists && !candidateDrifted {
+		return false, nil
+	}
+
+	baseSHA := run.BaseSHA
+	if run.CandidateSHA != "" && found && remoteSHA == run.CandidateSHA {
+		baseSHA = remoteSHA
+	}
+	if baseSHA == "" {
+		baseSHA, err = getHeadCommit(repoPath)
+		if err != nil {
+			return false, fmt.Errorf("recover run worktree base: %w", err)
+		}
+	}
+	worktreePath := run.WorktreePath
+	if exists {
+		stamp := time.Now().UTC().Format("20060102T150405.000000000")
+		worktreePath += "-resume-" + stamp
+	} else {
+		manager := e.worktreeManager()
+		if err := manager.Prune(ctx, repoPath); err != nil {
+			return false, fmt.Errorf("prune missing worktree metadata: %w", err)
+		}
+	}
+	if err := e.worktreeManager().Add(ctx, repoPath, worktreePath, baseSHA); err != nil {
+		return false, fmt.Errorf("recreate run worktree: %w", err)
+	}
+	run.CWD = worktreePath
+	run.WorktreePath = worktreePath
+	if err := e.Store.UpdateRunWorkspace(run.ID, run.CWD, run.WorktreePath); err != nil {
+		return false, fmt.Errorf("persist recovered worktree path: %w", err)
+	}
+	return candidateDrifted, nil
+}
+
+func (e *Engine) worktreeManager() *WorktreeManager {
+	if e.Worktrees != nil {
+		return e.Worktrees
+	}
+	return NewWorktreeManager()
 }
 
 // ResumeRun prepares a failed/cancelled run then drives until block or done.
@@ -344,19 +412,50 @@ func (e *Engine) RetryPrepare(ctx context.Context, runID string, p RetryParams) 
 		}
 	}
 
+	localRetryBranch := ""
+	if (parent.DeliveryMode == "branch" || parent.DeliveryMode == "patch") && parent.CandidateSHA != "" {
+		branch, err := issue.ResolveBranch(parent.IssueRef, parent.ID, parent.ParentRunID, func(id string) (string, string, string, error) {
+			ancestor, err := e.Store.GetRun(id)
+			if err != nil {
+				return "", "", "", err
+			}
+			return ancestor.IssueRef, ancestor.ID, ancestor.ParentRunID, nil
+		})
+		if err != nil {
+			return RetryResult{}, fmt.Errorf("resolve local retry branch: %w", err)
+		}
+		if err := verifyLocalCandidate(parent.CWD, branch, parent.CandidateSHA); err != nil {
+			return RetryResult{}, fmt.Errorf("cannot retry local delivery while parent worktree is not clean at its candidate: %w", err)
+		}
+		if _, err := runGitWorktreeCommand(ctx, parent.CWD, "checkout", "--detach", parent.CandidateSHA); err != nil {
+			return RetryResult{}, fmt.Errorf("detach parent worktree before local retry: %w", err)
+		}
+		localRetryBranch = branch
+	}
+
 	newID, err := e.StartRun(ctx, StartParams{
-		TemplateID:  parent.TemplateID,
-		Pipeline:    pl,
-		CWD:         parent.CWD,
-		SpecPath:    specPath,
-		Agent:       agent,
-		Model:       model,
-		IssueRef:    parent.IssueRef,
-		ParentRunID: parent.ID,
-		Remote:      parent.Remote,
-		BaseSHA:     parent.BaseSHA,
+		TemplateID:   parent.TemplateID,
+		Pipeline:     pl,
+		CWD:          retryRepoPath(parent),
+		SpecPath:     specPath,
+		Agent:        agent,
+		Model:        model,
+		IssueRef:     parent.IssueRef,
+		ParentRunID:  parent.ID,
+		Remote:       parent.Remote,
+		DeliveryMode: parent.DeliveryMode,
+		BaseSHA:      parent.BaseSHA,
+		WorkspaceSHA: parent.CandidateSHA,
 	})
 	if err != nil {
+		if localRetryBranch != "" {
+			if _, restoreErr := runGitWorktreeCommand(context.Background(), parent.CWD, "checkout", localRetryBranch); restoreErr != nil {
+				return RetryResult{}, fmt.Errorf("%w; also failed to restore parent branch %s: %v", err, localRetryBranch, restoreErr)
+			}
+			if verifyErr := verifyLocalCandidate(parent.CWD, localRetryBranch, parent.CandidateSHA); verifyErr != nil {
+				return RetryResult{}, fmt.Errorf("%w; restored parent branch %s but candidate verification failed: %v", err, localRetryBranch, verifyErr)
+			}
+		}
 		return RetryResult{}, err
 	}
 	warnings := e.StartWarnings(newID)
@@ -364,6 +463,13 @@ func (e *Engine) RetryPrepare(ctx context.Context, runID string, p RetryParams) 
 		warnings = append(warnings, "retry starts a new run; plan/design artifacts are not copied from the parent run")
 	}
 	return RetryResult{RunID: newID, Warnings: warnings}, nil
+}
+
+func retryRepoPath(run store.Run) string {
+	if run.RepoPath != "" {
+		return run.RepoPath
+	}
+	return run.CWD
 }
 
 // RetryRun prepares a new run from a parent then drives until block or done.

@@ -71,15 +71,16 @@ func NewHandler(repos []*RepoEngine, opts Options) http.Handler {
 }
 
 type createRunRequest struct {
-	TemplateID string `json:"template_id"`
-	Repo       string `json:"repo,omitempty"`
-	SpecPath   string `json:"spec_path,omitempty"`
-	CWD        string `json:"cwd,omitempty"`
-	Agent      string `json:"agent,omitempty"`
-	Model      string `json:"model,omitempty"`
-	IssueURL   string `json:"issue_url,omitempty"`
-	Headless   bool   `json:"headless,omitempty"`
-	Remote     bool   `json:"remote,omitempty"`
+	TemplateID   string `json:"template_id"`
+	Repo         string `json:"repo,omitempty"`
+	SpecPath     string `json:"spec_path,omitempty"`
+	CWD          string `json:"cwd,omitempty"`
+	Agent        string `json:"agent,omitempty"`
+	Model        string `json:"model,omitempty"`
+	IssueURL     string `json:"issue_url,omitempty"`
+	Headless     bool   `json:"headless,omitempty"`
+	Remote       bool   `json:"remote,omitempty"`
+	DeliveryMode string `json:"delivery_mode,omitempty"`
 	// AutoImport: true is rejected, because the API never clones or registers
 	// repos. false is accepted and has no effect.
 	AutoImport *bool `json:"auto_import,omitempty"`
@@ -106,6 +107,7 @@ type runResponse struct {
 	UpdatedAt    string          `json:"updated_at"`
 	CurrentStage string          `json:"current_stage"`
 	OutputsMode  string          `json:"outputs_mode,omitempty"`
+	DeliveryMode string          `json:"delivery_mode"`
 	BaseSHA      string          `json:"base_sha,omitempty"`
 	CandidateSHA string          `json:"candidate_sha,omitempty"`
 	CheckedSHA   string          `json:"checked_sha,omitempty"`
@@ -234,18 +236,19 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	runID, err := eng.StartRun(r.Context(), pipeline.StartParams{
-		TemplateID:  templateID,
-		Pipeline:    pl,
-		CWD:         in.CWD,
-		SpecPath:    req.SpecPath,
-		SpecContent: in.SpecContent,
-		Agent:       req.Agent,
-		Model:       req.Model,
-		IssueRef:    in.IssueRef,
-		Remote:      req.Remote,
+		TemplateID:   templateID,
+		Pipeline:     pl,
+		CWD:          in.CWD,
+		SpecPath:     req.SpecPath,
+		SpecContent:  in.SpecContent,
+		Agent:        req.Agent,
+		Model:        req.Model,
+		IssueRef:     in.IssueRef,
+		Remote:       req.Remote,
+		DeliveryMode: req.DeliveryMode,
 	})
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		writeError(w, httpStatusForError(err), err)
 		return
 	}
 	wait := parseWait(r.URL.Query())
@@ -769,6 +772,7 @@ func (s *Server) writeRun(w http.ResponseWriter, status int, repo *RepoEngine, r
 		UpdatedAt:    run.UpdatedAt.UTC().Format(time.RFC3339),
 		CurrentStage: pipeline.CurrentStage(pl, stages),
 		OutputsMode:  outputsMode,
+		DeliveryMode: run.DeliveryMode,
 		BaseSHA:      run.BaseSHA,
 		CandidateSHA: run.CandidateSHA,
 		CheckedSHA:   run.CheckedSHA,
@@ -808,6 +812,10 @@ func httpStatusForError(err error) int {
 	case errors.Is(err, sql.ErrNoRows), errors.Is(err, store.ErrRunIDNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, store.ErrRunIDAmbiguous):
+		return http.StatusConflict
+	}
+	var reservationConflict *store.BranchReservationConflictError
+	if errors.As(err, &reservationConflict) {
 		return http.StatusConflict
 	}
 	return http.StatusBadRequest

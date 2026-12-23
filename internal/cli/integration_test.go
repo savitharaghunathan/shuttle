@@ -27,7 +27,9 @@ func TestRunAndStatusEmbeddedTemplate(t *testing.T) {
 
 	cfg := `
 default_worker: shell
+allow_unrestricted: true
 work_root: .shuttle
+delivery_mode: pr
 test:
   command: ["true"]
   allow_unverified: true
@@ -66,10 +68,51 @@ test:
 	if !strings.Contains(statusOutput, "run: "+runID) {
 		t.Fatalf("status output %q missing run id", statusOutput)
 	}
-	for _, want := range []string{"intake", "implement", "test", "approve_pr"} {
+	for _, want := range []string{"intake", "implement", "test", "approve_pr", "delivery: pr"} {
 		if !strings.Contains(statusOutput, want) {
 			t.Fatalf("status output %q missing stage %q", statusOutput, want)
 		}
+	}
+}
+
+func TestRunDeliveryFlagOverridesRepoDefaultAndStatusShowsMode(t *testing.T) {
+	dir := t.TempDir()
+	chdir(t, dir)
+	for _, args := range [][]string{{"init", dir}, {"-C", dir, "config", "user.name", "Shuttle Test"}, {"-C", dir, "config", "user.email", "shuttle@example.invalid"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	writeFile(t, filepath.Join(dir, "README.md"), "test\n")
+	for _, args := range [][]string{{"-C", dir, "add", "README.md"}, {"-C", dir, "commit", "-m", "base"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	writeFile(t, "shuttle.yaml", "allow_unrestricted: true\ndelivery_mode: branch\nwork_root: .shuttle\n")
+	pl := filepath.Join(dir, "local-pipeline.yaml")
+	writeFile(t, pl, "id: local-cli\nversion: '1'\nstages:\n  - id: build\n    worker: shell\n    command: ['true']\n")
+	var out, errOut bytes.Buffer
+	cmd := NewRootCommand(&out, &errOut)
+	cmd.SetArgs([]string{"run", "-t", pl, "--delivery", "patch"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	runID := parseRunID(t, out.String())
+	out.Reset()
+	status := NewRootCommand(&out, &errOut)
+	status.SetArgs([]string{"status", runID, "--json"})
+	if err := status.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var detail struct {
+		DeliveryMode string `json:"delivery_mode"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.DeliveryMode != "patch" {
+		t.Fatalf("status delivery_mode=%q want patch", detail.DeliveryMode)
 	}
 }
 
@@ -330,6 +373,7 @@ func TestE2EStatusShowsRunMetadataAndJSON(t *testing.T) {
 		ID           string `json:"id"`
 		Status       string `json:"status"`
 		Branch       string `json:"branch"`
+		DeliveryMode string `json:"delivery_mode"`
 		OutputsMode  string `json:"outputs_mode"`
 		CurrentStage string `json:"current_stage"`
 		Stages       []struct {
@@ -348,6 +392,9 @@ func TestE2EStatusShowsRunMetadataAndJSON(t *testing.T) {
 	}
 	if detail.OutputsMode != "bridge" {
 		t.Fatalf("json outputs_mode = %q, want bridge", detail.OutputsMode)
+	}
+	if detail.DeliveryMode != "pr" {
+		t.Fatalf("json delivery_mode = %q, want pr", detail.DeliveryMode)
 	}
 	if detail.CurrentStage != "approve_ship" {
 		t.Fatalf("json current_stage = %q, want approve_ship", detail.CurrentStage)
@@ -465,6 +512,7 @@ func TestE2EHeadlessSwapsSDLCTemplate(t *testing.T) {
 	initGitRepoWithOriginURL(t, dir, filepath.Join(t.TempDir(), "origin.git"))
 
 	cfg := `
+allow_unrestricted: true
 default_worker: stub
 readonly_worker: stub
 work_root: .shuttle
@@ -564,6 +612,7 @@ func TestPRFactoryHeadlessRegression(t *testing.T) {
 	chdir(t, dir)
 
 	cfg := `
+allow_unrestricted: true
 default_worker: stub
 work_root: .shuttle
 test:
@@ -821,6 +870,7 @@ func TestE2ECustomAgentFromConfig(t *testing.T) {
 	chdir(t, dir)
 
 	cfg := `
+allow_unrestricted: true
 default_worker: cursor
 work_root: .shuttle
 test:
@@ -926,6 +976,7 @@ exit 98
 	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	cfg := `
+allow_unrestricted: true
 default_worker: stub
 work_root: .shuttle
 test:
@@ -1067,6 +1118,9 @@ func flagValue(t *testing.T, line, flag string) string {
 
 func writeFile(t *testing.T, path, contents string) {
 	t.Helper()
+	if filepath.Base(path) == "shuttle.yaml" && !strings.Contains(contents, "allow_unrestricted:") && !strings.Contains(contents, "local_sandbox:") {
+		contents = strings.TrimRight(contents, "\n") + "\nallow_unrestricted: true\n"
+	}
 	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
 		t.Fatal(err)
 	}

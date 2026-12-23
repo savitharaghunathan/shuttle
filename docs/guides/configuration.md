@@ -5,7 +5,9 @@ Shuttle reads `shuttle.yaml` from the target repo. On `import repo`, Shuttle gen
 ```yaml
 default_worker: cursor
 readonly_worker: cursor
+allow_unrestricted: true # explicit consent; use local_sandbox: true when supported
 work_root: .shuttle
+delivery_mode: pr # pr (default), branch, or patch
 test:
   command: ["go", "test", "./..."]
 open_pr:
@@ -27,6 +29,8 @@ workers:
 ```
 
 `--agent` and `--model` on `shuttle run` override the default worker for standard agent stages and are passed into preset arg templates (`{{.Prompt}}`, `{{.Model}}`). SDLC read-only stages (`plan`, `design`, `review`) use `readonly_worker` (falls back to `default_worker` when unset) and ignore `--agent`; `implement` uses `--agent`. `--yolo` is stripped from readonly stage argv. If `--model` is unset, empty template args are dropped so the CLI is not passed blank flags.
+
+Delivery defaults to pull request mode (`delivery_mode: pr`). Set `delivery_mode: branch` to retain the verified local branch, or `delivery_mode: patch` to export an applicable binary patch and metadata under `shuttle artifacts <run-id>`. Override the repo default for one run with `shuttle run --delivery branch|patch|pr`. Local modes do not push or invoke GitHub; the final publish stage is handled by Shuttle after checks and any approval gate.
 
 Imported repositories get a `test.command` only when Shuttle recognizes a Go, Node, or Python project marker. For an unrecognized project, configure a real command before unattended headless runs. A gated run with no command reports the test stage as skipped and waits for operator review; a headless run fails before publication. Older generated configs may contain `test.command: ["true"]`; Shuttle treats that legacy placeholder as skipped. Deliberate dry-run fixtures can set `test.allow_unverified: true` to permit a headless run to continue with an explicitly skipped check. This setting should not be used for production repositories.
 

@@ -24,29 +24,37 @@ type StageConfig struct {
 
 // Config is the top-level shuttle.yaml configuration.
 type Config struct {
-	DefaultWorker  string                  `yaml:"default_worker,omitempty"`
-	ReadOnlyWorker string                  `yaml:"readonly_worker,omitempty"`
-	WorkRoot       string                  `yaml:"work_root,omitempty"`
-	Concurrency    int                     `yaml:"concurrency,omitempty"`
-	DefaultTimeout time.Duration           `yaml:"default_timeout,omitempty"`
-	Test           StageConfig             `yaml:"test,omitempty"`
-	OpenPR         StageConfig             `yaml:"open_pr,omitempty"`
-	Ship           StageConfig             `yaml:"ship,omitempty"`
-	Workers        map[string]WorkerPreset `yaml:"workers,omitempty"`
-	Ate            ate.Config              `yaml:"ate,omitempty"`
+	DefaultWorker     string                  `yaml:"default_worker,omitempty"`
+	ReadOnlyWorker    string                  `yaml:"readonly_worker,omitempty"`
+	WorkRoot          string                  `yaml:"work_root,omitempty"`
+	RetentionDays     int                     `yaml:"retention_days,omitempty"`
+	LocalSandbox      bool                    `yaml:"local_sandbox,omitempty"`
+	AllowUnrestricted bool                    `yaml:"allow_unrestricted,omitempty"`
+	DeliveryMode      string                  `yaml:"delivery_mode,omitempty"`
+	Concurrency       int                     `yaml:"concurrency,omitempty"`
+	DefaultTimeout    time.Duration           `yaml:"default_timeout,omitempty"`
+	Test              StageConfig             `yaml:"test,omitempty"`
+	OpenPR            StageConfig             `yaml:"open_pr,omitempty"`
+	Ship              StageConfig             `yaml:"ship,omitempty"`
+	Workers           map[string]WorkerPreset `yaml:"workers,omitempty"`
+	Ate               ate.Config              `yaml:"ate,omitempty"`
 }
 
 type fileConfig struct {
-	DefaultWorker  string                      `yaml:"default_worker"`
-	ReadOnlyWorker string                      `yaml:"readonly_worker"`
-	WorkRoot       string                      `yaml:"work_root"`
-	Concurrency    int                         `yaml:"concurrency"`
-	DefaultTimeout time.Duration               `yaml:"default_timeout"`
-	Test           StageConfig                 `yaml:"test"`
-	OpenPR         StageConfig                 `yaml:"open_pr"`
-	Ship           StageConfig                 `yaml:"ship"`
-	Workers        map[string]workerPresetYAML `yaml:"workers"`
-	Ate            ate.Config                  `yaml:"ate"`
+	DefaultWorker     string                      `yaml:"default_worker"`
+	ReadOnlyWorker    string                      `yaml:"readonly_worker"`
+	WorkRoot          string                      `yaml:"work_root"`
+	RetentionDays     int                         `yaml:"retention_days"`
+	LocalSandbox      bool                        `yaml:"local_sandbox"`
+	AllowUnrestricted bool                        `yaml:"allow_unrestricted"`
+	DeliveryMode      string                      `yaml:"delivery_mode"`
+	Concurrency       int                         `yaml:"concurrency"`
+	DefaultTimeout    time.Duration               `yaml:"default_timeout"`
+	Test              StageConfig                 `yaml:"test"`
+	OpenPR            StageConfig                 `yaml:"open_pr"`
+	Ship              StageConfig                 `yaml:"ship"`
+	Workers           map[string]workerPresetYAML `yaml:"workers"`
+	Ate               ate.Config                  `yaml:"ate"`
 }
 
 type workerPresetYAML struct {
@@ -78,15 +86,19 @@ func LoadDefaults() *Config {
 
 func applyDefaults(raw *fileConfig) *Config {
 	cfg := &Config{
-		DefaultWorker:  raw.DefaultWorker,
-		ReadOnlyWorker: raw.ReadOnlyWorker,
-		WorkRoot:       raw.WorkRoot,
-		Concurrency:    raw.Concurrency,
-		DefaultTimeout: raw.DefaultTimeout,
-		Test:           raw.Test,
-		OpenPR:         raw.OpenPR,
-		Ship:           raw.Ship,
-		Ate:            raw.Ate,
+		DefaultWorker:     raw.DefaultWorker,
+		ReadOnlyWorker:    raw.ReadOnlyWorker,
+		WorkRoot:          raw.WorkRoot,
+		RetentionDays:     raw.RetentionDays,
+		LocalSandbox:      raw.LocalSandbox,
+		AllowUnrestricted: raw.AllowUnrestricted,
+		DeliveryMode:      raw.DeliveryMode,
+		Concurrency:       raw.Concurrency,
+		DefaultTimeout:    raw.DefaultTimeout,
+		Test:              raw.Test,
+		OpenPR:            raw.OpenPR,
+		Ship:              raw.Ship,
+		Ate:               raw.Ate,
 	}
 
 	if cfg.DefaultWorker == "" {
@@ -95,8 +107,14 @@ func applyDefaults(raw *fileConfig) *Config {
 	if cfg.WorkRoot == "" {
 		cfg.WorkRoot = ".shuttle"
 	}
+	if cfg.RetentionDays <= 0 {
+		cfg.RetentionDays = 30
+	}
 	if cfg.Concurrency == 0 {
 		cfg.Concurrency = 2
+	}
+	if cfg.DeliveryMode == "" {
+		cfg.DeliveryMode = "pr"
 	}
 	if cfg.DefaultTimeout == 0 {
 		cfg.DefaultTimeout = 30 * time.Minute

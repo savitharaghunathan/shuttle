@@ -25,7 +25,7 @@ func TestEnsureRemoteDialsOncePerRepo(t *testing.T) {
 	r := &RepoEngine{
 		Owner:  "a",
 		Name:   "one",
-		Config: &config.Config{Ate: validAteConfig()},
+		Config: &config.Config{AllowUnrestricted: true, Ate: validAteConfig()},
 		EnableRemote: func(context.Context) error {
 			atomic.AddInt32(&calls, 1)
 			return nil
@@ -52,7 +52,7 @@ func TestEnsureRemoteRetriesAfterFailure(t *testing.T) {
 	r := &RepoEngine{
 		Owner:  "a",
 		Name:   "one",
-		Config: &config.Config{Ate: validAteConfig()},
+		Config: &config.Config{AllowUnrestricted: true, Ate: validAteConfig()},
 		EnableRemote: func(context.Context) error {
 			if fails > 0 {
 				fails--
@@ -74,7 +74,7 @@ func TestValidateRemoteRejectsMissingAteConfig(t *testing.T) {
 	r := &RepoEngine{
 		Owner:  "a",
 		Name:   "one",
-		Config: &config.Config{},
+		Config: &config.Config{AllowUnrestricted: true},
 		EnableRemote: func(context.Context) error {
 			called = true
 			return nil

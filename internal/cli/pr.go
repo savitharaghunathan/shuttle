@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	gogit "github.com/go-git/go-git/v5"
 	"github.com/savitharaghunathan/shuttle/internal/issue"
 	"github.com/savitharaghunathan/shuttle/internal/repo"
 	"github.com/spf13/cobra"
@@ -62,7 +61,7 @@ func newPROpenCommand(out, errOut io.Writer, runner ghRunner) *cobra.Command {
 				}
 				cwd = wd
 			}
-			if _, err := gogit.PlainOpen(cwd); err != nil {
+			if _, err := gitWorktreeOutput(cmd.Context(), cwd, "rev-parse", "--is-inside-work-tree"); err != nil {
 				return fmt.Errorf("open git repo %s: %w", cwd, err)
 			}
 
@@ -97,18 +96,15 @@ func newPROpenCommand(out, errOut io.Writer, runner ghRunner) *cobra.Command {
 			if prURL == "" {
 				return fmt.Errorf("pull request command returned no URL; cannot verify delivered head")
 			}
-			local, err := gogit.PlainOpen(cwd)
-			if err != nil {
-				return err
-			}
-			head, err := local.Head()
+			head, err := gitWorktreeOutput(cmd.Context(), cwd, "rev-parse", "--verify", "HEAD")
 			if err != nil {
 				return fmt.Errorf("read local candidate HEAD: %w", err)
 			}
-			if err := verifyPRHead(cmd.Context(), runner, cwd, ownerRepo, prURL, head.Hash().String()); err != nil {
+			candidateSHA := strings.TrimSpace(string(head))
+			if err := verifyPRHead(cmd.Context(), runner, cwd, ownerRepo, prURL, candidateSHA); err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "pr: %s\nverified-head: %s\n", prURL, head.Hash().String())
+			fmt.Fprintf(out, "pr: %s\nverified-head: %s\n", prURL, candidateSHA)
 			return nil
 		},
 	}
@@ -117,6 +113,20 @@ func newPROpenCommand(out, errOut io.Writer, runner ghRunner) *cobra.Command {
 	cmd.Flags().StringVar(&issueRef, "issue", "", "issue reference owner/repo#N")
 	cmd.Flags().StringVar(&cwd, "cwd", "", "repository path (defaults to current directory)")
 	return cmd
+}
+
+func gitWorktreeOutput(ctx context.Context, cwd string, args ...string) ([]byte, error) {
+	argv := append([]string{"-C", cwd}, args...)
+	cmd := exec.CommandContext(ctx, "git", argv...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		message := strings.TrimSpace(string(out))
+		if message == "" {
+			return out, fmt.Errorf("git %s: %w", strings.Join(argv, " "), err)
+		}
+		return out, fmt.Errorf("git %s: %w: %s", strings.Join(argv, " "), err, message)
+	}
+	return out, nil
 }
 
 type ghPRListItem struct {

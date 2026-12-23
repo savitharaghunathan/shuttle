@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -43,11 +44,29 @@ func TestCreateAndGetRun(t *testing.T) {
 	if got.RunDir != run.RunDir {
 		t.Fatalf("RunDir=%q want %q", got.RunDir, run.RunDir)
 	}
+	if got.DeliveryMode != "pr" {
+		t.Fatalf("DeliveryMode=%q want pr", got.DeliveryMode)
+	}
 	if got.CreatedAt.IsZero() {
 		t.Fatal("CreatedAt is zero")
 	}
 	if got.UpdatedAt.IsZero() {
 		t.Fatal("UpdatedAt is zero")
+	}
+}
+
+func TestCreateRunAndStageRunsDefaultsDeliveryModeToPR(t *testing.T) {
+	s := openTempStore(t)
+	run := store.Run{ID: "run-default-mode", TemplateID: "template-1", Status: store.RunStatusPending, CWD: "/repo", RunDir: "/repo/.shuttle/runs/run-default-mode"}
+	if err := s.CreateRunAndStageRuns(run, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.DeliveryMode != "pr" {
+		t.Fatalf("DeliveryMode=%q want pr", got.DeliveryMode)
 	}
 }
 
@@ -76,7 +95,7 @@ func TestRunCommitStatePersists(t *testing.T) {
 
 func TestCreateRunAndStageRunsIsAtomic(t *testing.T) {
 	s := openTempStore(t)
-	err := s.CreateRunAndStageRuns(store.Run{ID: "atomic", TemplateID: "t", Status: store.RunStatusRunning}, []store.StageRun{
+	err := s.CreateRunAndStageRuns(store.Run{ID: "atomic", TemplateID: "t", Status: store.RunStatusRunning, ReservedBranch: "shuttle/atomic"}, []store.StageRun{
 		{ID: "one", RunID: "atomic", StageID: "same"},
 		{ID: "two", RunID: "atomic", StageID: "same"},
 	})
@@ -85,6 +104,188 @@ func TestCreateRunAndStageRunsIsAtomic(t *testing.T) {
 	}
 	if _, err := s.GetRun("atomic"); err == nil {
 		t.Fatal("run was persisted despite stage creation failure")
+	}
+	if err := s.CreateRunAndStageRuns(store.Run{ID: "after-rollback", TemplateID: "t", Status: store.RunStatusRunning, ReservedBranch: "shuttle/atomic"}, nil); err != nil {
+		t.Fatalf("reservation persisted despite transaction rollback: %v", err)
+	}
+}
+
+func TestBranchReservationConflictIsActionableAndAtomic(t *testing.T) {
+	s := openTempStore(t)
+	if err := s.CreateRunAndStageRuns(store.Run{ID: "owner", TemplateID: "t", Status: store.RunStatusBlocked, ReservedBranch: "shuttle/issue-42"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	err := s.CreateRunAndStageRuns(store.Run{ID: "contender", TemplateID: "t", Status: store.RunStatusRunning, ReservedBranch: "shuttle/issue-42"}, nil)
+	var conflict *store.BranchReservationConflictError
+	if !errors.As(err, &conflict) {
+		t.Fatalf("error=%v want BranchReservationConflictError", err)
+	}
+	if conflict.Branch != "shuttle/issue-42" || conflict.RunID != "owner" || conflict.Status != store.RunStatusBlocked {
+		t.Fatalf("conflict=%+v", conflict)
+	}
+	if !strings.Contains(err.Error(), "run owner") || !strings.Contains(err.Error(), "status: blocked") {
+		t.Fatalf("conflict message lacks owner details: %v", err)
+	}
+	if _, err := s.GetRun("contender"); err == nil {
+		t.Fatal("contending run was persisted")
+	}
+}
+
+func TestRetryTransfersBranchReservationToChild(t *testing.T) {
+	s := openTempStore(t)
+	if err := s.CreateRunAndStageRuns(store.Run{ID: "parent", TemplateID: "t", Status: store.RunStatusFailed, ReservedBranch: "shuttle/issue-7"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateRunAndStageRuns(store.Run{ID: "child", TemplateID: "t", Status: store.RunStatusRunning, ParentRunID: "parent"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	child, err := s.GetRun("child")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.ReservedBranch != "shuttle/issue-7" {
+		t.Fatalf("child reserved branch=%q", child.ReservedBranch)
+	}
+	err = s.CreateRunAndStageRuns(store.Run{ID: "competitor", TemplateID: "t", Status: store.RunStatusRunning, ReservedBranch: "shuttle/issue-7"}, nil)
+	var conflict *store.BranchReservationConflictError
+	if !errors.As(err, &conflict) || conflict.RunID != "child" {
+		t.Fatalf("conflict=%v, want child reservation owner", err)
+	}
+}
+
+func TestSucceededRunReleasesBranchReservation(t *testing.T) {
+	s := openTempStore(t)
+	if err := s.CreateRunAndStageRuns(store.Run{ID: "done", TemplateID: "t", Status: store.RunStatusRunning, ReservedBranch: "shuttle/issue-9"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateRunStatus("done", store.RunStatusSucceeded); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateRunAndStageRuns(store.Run{ID: "next", TemplateID: "t", Status: store.RunStatusRunning, ReservedBranch: "shuttle/issue-9"}, nil); err != nil {
+		t.Fatalf("reservation was not released on success: %v", err)
+	}
+}
+
+func TestRunWorkspaceFieldsMigrateAndPersist(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE runs (id TEXT PRIMARY KEY, template_id TEXT NOT NULL, status TEXT NOT NULL, cwd TEXT NOT NULL, run_dir TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	run := store.Run{ID: "workspace", TemplateID: "t", Status: store.RunStatusRunning, CWD: "/worktrees/run", RepoPath: "/repos/project", WorktreePath: "/repos/project/.shuttle/worktrees/run", ReservedBranch: "shuttle/issue-42", RunDir: "/data/runs/workspace"}
+	if err := s.CreateRun(run); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RepoPath != run.RepoPath || got.WorktreePath != run.WorktreePath || got.ReservedBranch != run.ReservedBranch {
+		t.Fatalf("workspace metadata not persisted: %+v", got)
+	}
+}
+
+func TestUpdateRunWorkspacePersistsReconstructedPaths(t *testing.T) {
+	s := openTempStore(t)
+	if err := s.CreateRun(store.Run{ID: "workspace-update", TemplateID: "t", Status: store.RunStatusFailed, CWD: "/missing/old", WorktreePath: "/missing/old"}); err != nil {
+		t.Fatal(err)
+	}
+	newPath := "/repo/.shuttle/worktrees/new"
+	if err := s.UpdateRunWorkspace("workspace-update", newPath, newPath); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetRun("workspace-update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "/repo/.shuttle/worktrees/new"
+	if got.CWD != want || got.WorktreePath != want {
+		t.Fatalf("workspace paths cwd=%q worktree=%q, want %q", got.CWD, got.WorktreePath, want)
+	}
+	paths, err := s.RunWorktrees("workspace-update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 2 || paths[0] != "/missing/old" || paths[1] != newPath {
+		t.Fatalf("worktree history=%v, want old and new paths", paths)
+	}
+}
+
+func TestListExpiredSuccessfulRunsFiltersStatusTimeAndReservations(t *testing.T) {
+	s := openTempStore(t)
+	now := time.Now().UTC()
+	cutoff := now.Add(-24 * time.Hour)
+	old := cutoff.Add(-time.Hour)
+	add := func(run store.Run) {
+		t.Helper()
+		if err := s.CreateRunAndStageRuns(run, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(store.Run{ID: "old-success", TemplateID: "t", Status: store.RunStatusSucceeded, CreatedAt: old, UpdatedAt: old})
+	add(store.Run{ID: "recent-success", TemplateID: "t", Status: store.RunStatusSucceeded, CreatedAt: now, UpdatedAt: now})
+	add(store.Run{ID: "old-failed", TemplateID: "t", Status: store.RunStatusFailed, CreatedAt: old, UpdatedAt: old})
+	add(store.Run{ID: "old-blocked", TemplateID: "t", Status: store.RunStatusBlocked, CreatedAt: old, UpdatedAt: old})
+	add(store.Run{ID: "reserved-success", TemplateID: "t", Status: store.RunStatusSucceeded, ReservedBranch: "shuttle/reserved", CreatedAt: old, UpdatedAt: old})
+
+	got, err := s.ListExpiredSuccessfulRuns(cutoff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != "old-success" {
+		t.Fatalf("expired successful runs=%v, want only old-success", runIDs(got))
+	}
+}
+
+func runIDs(runs []store.Run) []string {
+	ids := make([]string, 0, len(runs))
+	for _, run := range runs {
+		ids = append(ids, run.ID)
+	}
+	return ids
+}
+
+func TestOpenRemovesOrphanedBranchReservations(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orphan.db")
+	s, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateRunAndStageRuns(store.Run{ID: "orphan", TemplateID: "t", Status: store.RunStatusFailed, ReservedBranch: "shuttle/orphan"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA foreign_keys = OFF; DELETE FROM runs WHERE id = 'orphan'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.CreateRunAndStageRuns(store.Run{ID: "replacement", TemplateID: "t", Status: store.RunStatusRunning, ReservedBranch: "shuttle/orphan"}, nil); err != nil {
+		t.Fatalf("orphan reservation was retained: %v", err)
 	}
 }
 

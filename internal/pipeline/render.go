@@ -12,6 +12,7 @@ type RenderContext struct {
 	RunDir         string
 	IssueRef       string
 	Branch         string
+	DeliveryMode   string
 	ShuttleBin     string
 	Artifacts      map[string]string
 	ArtifactBodies map[string]string

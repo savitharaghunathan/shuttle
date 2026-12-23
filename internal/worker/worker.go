@@ -20,6 +20,7 @@ type Request struct {
 	RunID    string
 	StageID  string
 	WorkDir  string
+	RepoPath string
 	RunDir   string
 	Prompt   string
 	SpecPath string
@@ -29,6 +30,8 @@ type Request struct {
 	Agent    string
 	Model    string
 	ReadOnly bool
+	Sandbox  bool
+	Network  bool
 	Output   io.Writer
 	LogPath  string
 	Branch   string

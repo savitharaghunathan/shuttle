@@ -40,23 +40,27 @@ type Store struct {
 }
 
 type Run struct {
-	ID           string
-	TemplateID   string
-	Status       RunStatus
-	CWD          string
-	RunDir       string
-	Agent        string
-	Model        string
-	IssueRef     string
-	ParentRunID  string
-	Remote       bool
-	BaseSHA      string
-	CandidateSHA string
-	CheckedSHA   string
-	ApprovedSHA  string
-	DeliveredSHA string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID             string
+	TemplateID     string
+	Status         RunStatus
+	CWD            string
+	RepoPath       string
+	WorktreePath   string
+	ReservedBranch string
+	RunDir         string
+	Agent          string
+	Model          string
+	IssueRef       string
+	ParentRunID    string
+	Remote         bool
+	DeliveryMode   string
+	BaseSHA        string
+	CandidateSHA   string
+	CheckedSHA     string
+	ApprovedSHA    string
+	DeliveredSHA   string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 type StageRun struct {
@@ -90,6 +94,17 @@ var (
 	ErrRunIDAmbiguous = errors.New("ambiguous run ID prefix")
 )
 
+// BranchReservationConflictError reports the active run that owns a branch.
+type BranchReservationConflictError struct {
+	Branch string
+	RunID  string
+	Status RunStatus
+}
+
+func (e *BranchReservationConflictError) Error() string {
+	return fmt.Sprintf("branch %q is reserved by run %s (status: %s); resolve or finish that run before starting another writer", e.Branch, e.RunID, e.Status)
+}
+
 func Open(dbPath string) (*Store, error) {
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
@@ -112,6 +127,10 @@ func Open(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate runs %s: %w", dbPath, err)
 	}
+	if err := st.cleanupOrphanedBranchReservations(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("clean orphaned branch reservations %s: %w", dbPath, err)
+	}
 	return st, nil
 }
 
@@ -126,15 +145,22 @@ func migrateRuns(db *sql.DB) error {
 	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 		return fmt.Errorf("add column remote: %w", err)
 	}
-	for _, col := range []string{"base_sha", "candidate_sha", "checked_sha", "approved_sha", "delivered_sha"} {
+	for _, col := range []string{"base_sha", "candidate_sha", "checked_sha", "approved_sha", "delivered_sha", "repo_path", "worktree_path", "reserved_branch"} {
 		_, err := db.Exec(fmt.Sprintf("ALTER TABLE runs ADD COLUMN %s TEXT NOT NULL DEFAULT ''", col))
 		if err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 			return fmt.Errorf("add column %s: %w", col, err)
 		}
 	}
+	_, err = db.Exec(`ALTER TABLE runs ADD COLUMN delivery_mode TEXT NOT NULL DEFAULT 'pr'`)
+	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+		return fmt.Errorf("add column delivery_mode: %w", err)
+	}
 	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_runs_created_at ON runs(created_at DESC)`)
 	if err != nil {
 		return fmt.Errorf("create runs index: %w", err)
+	}
+	if _, err := db.Exec(`INSERT OR IGNORE INTO run_worktrees (run_id, path, created_at) SELECT id, worktree_path, updated_at FROM runs WHERE worktree_path != ''`); err != nil {
+		return fmt.Errorf("backfill run worktree history: %w", err)
 	}
 	return nil
 }
@@ -148,6 +174,9 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) CreateRun(run Run) error {
+	if run.DeliveryMode == "" {
+		run.DeliveryMode = "pr"
+	}
 	now := time.Now().UTC()
 	if run.CreatedAt.IsZero() {
 		run.CreatedAt = now
@@ -160,19 +189,28 @@ func (s *Store) CreateRun(run Run) error {
 	if run.Remote {
 		remote = 1
 	}
-	_, err := s.db.Exec(`
-INSERT INTO runs (id, template_id, status, cwd, run_dir, agent, model, issue_ref, parent_run_id, remote, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin create run: %w", err)
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`
+	INSERT INTO runs (id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.ID,
 		run.TemplateID,
 		string(run.Status),
 		run.CWD,
+		run.RepoPath,
+		run.WorktreePath,
+		run.ReservedBranch,
 		run.RunDir,
 		run.Agent,
 		run.Model,
 		run.IssueRef,
 		run.ParentRunID,
 		remote,
+		run.DeliveryMode,
 		run.BaseSHA,
 		run.CandidateSHA,
 		run.CheckedSHA,
@@ -184,10 +222,19 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	if err != nil {
 		return fmt.Errorf("create run %s: %w", run.ID, err)
 	}
+	if err := insertRunWorktree(tx, run.ID, run.WorktreePath, formatTime(run.UpdatedAt)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit run %s: %w", run.ID, err)
+	}
 	return nil
 }
 
 func (s *Store) CreateRunAndStageRuns(run Run, stages []StageRun) error {
+	if run.DeliveryMode == "" {
+		run.DeliveryMode = "pr"
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return fmt.Errorf("begin create run: %w", err)
@@ -204,8 +251,8 @@ func (s *Store) CreateRunAndStageRuns(run Run, stages []StageRun) error {
 	if run.Remote {
 		remote = 1
 	}
-	_, err = tx.Exec(`INSERT INTO runs (id, template_id, status, cwd, run_dir, agent, model, issue_ref, parent_run_id, remote, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		run.ID, run.TemplateID, string(run.Status), run.CWD, run.RunDir, run.Agent, run.Model, run.IssueRef, run.ParentRunID, remote,
+	_, err = tx.Exec(`INSERT INTO runs (id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		run.ID, run.TemplateID, string(run.Status), run.CWD, run.RepoPath, run.WorktreePath, run.ReservedBranch, run.RunDir, run.Agent, run.Model, run.IssueRef, run.ParentRunID, remote, run.DeliveryMode,
 		run.BaseSHA, run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA, formatTime(run.CreatedAt), formatTime(run.UpdatedAt))
 	if err != nil {
 		return fmt.Errorf("create run %s: %w", run.ID, err)
@@ -220,6 +267,32 @@ func (s *Store) CreateRunAndStageRuns(run Run, stages []StageRun) error {
 			return fmt.Errorf("create stage run %s: %w", stage.ID, err)
 		}
 	}
+	if run.ParentRunID != "" {
+		var parentBranch string
+		err := tx.QueryRow(`SELECT branch FROM branch_reservations WHERE run_id = ?`, run.ParentRunID).Scan(&parentBranch)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read parent branch reservation: %w", err)
+		}
+		if err == nil {
+			if run.ReservedBranch != "" && run.ReservedBranch != parentBranch {
+				return fmt.Errorf("retry run %s reserves branch %q but parent run %s owns %q", run.ID, run.ReservedBranch, run.ParentRunID, parentBranch)
+			}
+			run.ReservedBranch = parentBranch
+			if _, err := tx.Exec(`UPDATE runs SET reserved_branch = ? WHERE id = ?`, parentBranch, run.ID); err != nil {
+				return fmt.Errorf("persist retry branch reservation: %w", err)
+			}
+			if _, err := tx.Exec(`UPDATE branch_reservations SET run_id = ?, updated_at = ? WHERE branch = ? AND run_id = ?`, run.ID, formatTime(now), parentBranch, run.ParentRunID); err != nil {
+				return fmt.Errorf("transfer branch reservation from run %s to %s: %w", run.ParentRunID, run.ID, err)
+			}
+		} else if err := reserveBranchTx(tx, run); err != nil {
+			return err
+		}
+	} else if err := reserveBranchTx(tx, run); err != nil {
+		return err
+	}
+	if err := insertRunWorktree(tx, run.ID, run.WorktreePath, formatTime(run.UpdatedAt)); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit run creation: %w", err)
 	}
@@ -228,7 +301,7 @@ func (s *Store) CreateRunAndStageRuns(run Run, stages []StageRun) error {
 
 func (s *Store) GetRun(id string) (Run, error) {
 	row := s.db.QueryRow(`
-SELECT id, template_id, status, cwd, run_dir, agent, model, issue_ref, parent_run_id, remote, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at
+SELECT id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at
 FROM runs
 WHERE id = ?`, id)
 
@@ -335,7 +408,7 @@ func (s *Store) ListRuns(opts ListRunsOpts) ([]Run, error) {
 		where = append(where, "created_at >= ?")
 		args = append(args, formatTime(opts.Since))
 	}
-	q := `SELECT id, template_id, status, cwd, run_dir, agent, model, issue_ref, parent_run_id, remote, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at FROM runs`
+	q := `SELECT id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at FROM runs`
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -356,6 +429,53 @@ func (s *Store) ListRuns(opts ListRunsOpts) ([]Run, error) {
 		runs = append(runs, run)
 	}
 	return runs, rows.Err()
+}
+
+// ListExpiredSuccessfulRuns returns successful runs completed before the cutoff
+// that no longer hold a branch reservation.
+func (s *Store) ListExpiredSuccessfulRuns(before time.Time) ([]Run, error) {
+	query := `SELECT id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at
+FROM runs
+WHERE status = ? AND updated_at < ? AND NOT EXISTS (SELECT 1 FROM branch_reservations WHERE branch_reservations.run_id = runs.id)
+ORDER BY updated_at ASC, id ASC`
+	rows, err := s.db.Query(query, string(RunStatusSucceeded), formatTime(before))
+	if err != nil {
+		return nil, fmt.Errorf("list expired successful runs: %w", err)
+	}
+	defer rows.Close()
+	var runs []Run
+	for rows.Next() {
+		run, err := scanRun(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan expired successful runs: %w", err)
+		}
+		runs = append(runs, run)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("scan expired successful runs: %w", err)
+	}
+	return runs, nil
+}
+
+// RunWorktrees returns the current and historical worktree paths for a run.
+func (s *Store) RunWorktrees(runID string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT path FROM run_worktrees WHERE run_id = ? ORDER BY created_at, path`, runID)
+	if err != nil {
+		return nil, fmt.Errorf("list worktrees for run %s: %w", runID, err)
+	}
+	defer rows.Close()
+	var paths []string
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, fmt.Errorf("scan worktree path for run %s: %w", runID, err)
+		}
+		paths = append(paths, path)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list worktrees for run %s: %w", runID, err)
+	}
+	return paths, nil
 }
 
 func (s *Store) CreateStageRuns(stages []StageRun) error {
@@ -419,12 +539,62 @@ ORDER BY id`, runID)
 }
 
 func (s *Store) UpdateRunStatus(id string, status RunStatus) error {
-	_, err := s.db.Exec(`
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin update run %s status: %w", id, err)
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`
 UPDATE runs
 SET status = ?, updated_at = ?
 WHERE id = ?`, string(status), formatTime(time.Now().UTC()), id)
 	if err != nil {
 		return fmt.Errorf("update run %s status: %w", id, err)
+	}
+	if status == RunStatusSucceeded {
+		if _, err := tx.Exec(`DELETE FROM branch_reservations WHERE run_id = ?`, id); err != nil {
+			return fmt.Errorf("release branch reservation for run %s: %w", id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit run %s status: %w", id, err)
+	}
+	return nil
+}
+
+func reserveBranchTx(tx *sql.Tx, run Run) error {
+	if run.ReservedBranch == "" {
+		return nil
+	}
+	var ownerID, status string
+	err := tx.QueryRow(`SELECT br.run_id, r.status FROM branch_reservations br JOIN runs r ON r.id = br.run_id WHERE br.branch = ?`, run.ReservedBranch).Scan(&ownerID, &status)
+	if err == nil {
+		if ownerID == run.ID {
+			return nil
+		}
+		return &BranchReservationConflictError{Branch: run.ReservedBranch, RunID: ownerID, Status: RunStatus(status)}
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check branch reservation %q: %w", run.ReservedBranch, err)
+	}
+	if _, err := tx.Exec(`INSERT INTO branch_reservations (branch, run_id, updated_at) VALUES (?, ?, ?)`, run.ReservedBranch, run.ID, formatTime(time.Now().UTC())); err != nil {
+		return fmt.Errorf("reserve branch %q for run %s: %w", run.ReservedBranch, run.ID, err)
+	}
+	return nil
+}
+
+func (s *Store) cleanupOrphanedBranchReservations() error {
+	_, err := s.db.Exec(`DELETE FROM branch_reservations WHERE NOT EXISTS (SELECT 1 FROM runs WHERE runs.id = branch_reservations.run_id) OR EXISTS (SELECT 1 FROM runs WHERE runs.id = branch_reservations.run_id AND runs.status = ?)`, string(RunStatusSucceeded))
+	if err != nil {
+		return fmt.Errorf("delete orphaned branch reservations: %w", err)
+	}
+	return nil
+}
+
+// ReleaseBranchReservation releases the reservation owned by runID, if any.
+func (s *Store) ReleaseBranchReservation(runID string) error {
+	if _, err := s.db.Exec(`DELETE FROM branch_reservations WHERE run_id = ?`, runID); err != nil {
+		return fmt.Errorf("release branch reservation for run %s: %w", runID, err)
 	}
 	return nil
 }
@@ -434,6 +604,41 @@ func (s *Store) UpdateRunCommits(id string, run Run) error {
 		run.BaseSHA, run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA, formatTime(time.Now().UTC()), id)
 	if err != nil {
 		return fmt.Errorf("update run %s commit state: %w", id, err)
+	}
+	return nil
+}
+
+// UpdateRunWorkspace changes the worker checkout path after workspace recovery.
+func (s *Store) UpdateRunWorkspace(id, cwd, worktreePath string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin update run %s workspace: %w", id, err)
+	}
+	defer tx.Rollback()
+	now := formatTime(time.Now().UTC())
+	_, err = tx.Exec(`UPDATE runs SET cwd = ?, worktree_path = ?, updated_at = ? WHERE id = ?`, cwd, worktreePath, now, id)
+	if err != nil {
+		return fmt.Errorf("update run %s workspace: %w", id, err)
+	}
+	if err := insertRunWorktree(tx, id, worktreePath, now); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit run %s workspace update: %w", id, err)
+	}
+	return nil
+}
+
+type sqlExecer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func insertRunWorktree(exec sqlExecer, runID, path, createdAt string) error {
+	if path == "" {
+		return nil
+	}
+	if _, err := exec.Exec(`INSERT OR IGNORE INTO run_worktrees (run_id, path, created_at) VALUES (?, ?, ?)`, runID, path, createdAt); err != nil {
+		return fmt.Errorf("record worktree %q for run %s: %w", path, runID, err)
 	}
 	return nil
 }
@@ -516,12 +721,16 @@ func scanRun(row interface {
 		&run.TemplateID,
 		&status,
 		&run.CWD,
+		&run.RepoPath,
+		&run.WorktreePath,
+		&run.ReservedBranch,
 		&run.RunDir,
 		&run.Agent,
 		&run.Model,
 		&run.IssueRef,
 		&run.ParentRunID,
 		&remote,
+		&run.DeliveryMode,
 		&run.BaseSHA,
 		&run.CandidateSHA,
 		&run.CheckedSHA,
@@ -604,6 +813,9 @@ CREATE TABLE IF NOT EXISTS runs (
   template_id TEXT NOT NULL,
   status TEXT NOT NULL,
   cwd TEXT NOT NULL,
+  repo_path TEXT NOT NULL DEFAULT '',
+  worktree_path TEXT NOT NULL DEFAULT '',
+  reserved_branch TEXT NOT NULL DEFAULT '',
   run_dir TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -625,4 +837,15 @@ CREATE TABLE IF NOT EXISTS stage_runs (
   summary TEXT,
   log_path TEXT,
   UNIQUE(run_id, stage_id)
+);
+CREATE TABLE IF NOT EXISTS branch_reservations (
+  branch TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL UNIQUE REFERENCES runs(id) ON DELETE CASCADE,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS run_worktrees (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, path)
 );`

@@ -75,7 +75,7 @@ func newRecoveryTestEnv(t *testing.T, results map[string]worker.Result) *recover
 
 	reg := worker.NewRegistry(nil)
 	reg.Register("fake", workertest.NewFakeWorker(results))
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:       filepath.Join(dir, ".shuttle"),
 		Concurrency:    1,
 		DefaultWorker:  "fake",
@@ -146,6 +146,19 @@ func (e *recoveryTestEnv) createRun(body string) (id, status string) {
 
 func TestCreateRunAndGetStatus(t *testing.T) {
 	dir := t.TempDir()
+	for _, args := range [][]string{{"init", dir}, {"-C", dir, "config", "user.name", "Shuttle Test"}, {"-C", dir, "config", "user.email", "shuttle@example.invalid"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("test\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"-C", dir, "add", "README.md"}, {"-C", dir, "commit", "-m", "base"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
 	s, err := store.Open(filepath.Join(dir, "shuttle.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +169,7 @@ func TestCreateRunAndGetStatus(t *testing.T) {
 	reg.Register("fake", workertest.NewFakeWorker(map[string]worker.Result{
 		"build": {Status: worker.StatusSucceeded, Summary: "built"},
 	}))
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:       filepath.Join(dir, ".shuttle"),
 		Concurrency:    1,
 		DefaultWorker:  "fake",
@@ -177,7 +190,7 @@ func TestCreateRunAndGetStatus(t *testing.T) {
 		PipelineIDs: []string{"demo"},
 	})
 
-	body := bytes.NewBufferString(`{"template_id":"demo"}`)
+	body := bytes.NewBufferString(`{"template_id":"demo","delivery_mode":"branch"}`)
 	createReq := httptest.NewRequest(http.MethodPost, "/v1/runs?wait=1", body)
 	createReq = createReq.WithContext(context.Background())
 	createReq.Header.Set("Content-Type", "application/json")
@@ -188,8 +201,9 @@ func TestCreateRunAndGetStatus(t *testing.T) {
 	}
 
 	var created struct {
-		ID     string `json:"id"`
-		Status string `json:"status"`
+		ID           string `json:"id"`
+		Status       string `json:"status"`
+		DeliveryMode string `json:"delivery_mode"`
 	}
 	if err := json.Unmarshal(createResp.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
@@ -200,6 +214,9 @@ func TestCreateRunAndGetStatus(t *testing.T) {
 	if created.Status != string(store.RunStatusSucceeded) {
 		t.Fatalf("created status=%q want succeeded", created.Status)
 	}
+	if created.DeliveryMode != "branch" {
+		t.Fatalf("created delivery_mode=%q want branch", created.DeliveryMode)
+	}
 
 	getReq := httptest.NewRequest(http.MethodGet, "/v1/runs/"+created.ID, nil)
 	getResp := httptest.NewRecorder()
@@ -209,15 +226,19 @@ func TestCreateRunAndGetStatus(t *testing.T) {
 	}
 
 	var got struct {
-		ID     string `json:"id"`
-		Status string `json:"status"`
-		Stages []struct {
+		ID           string `json:"id"`
+		Status       string `json:"status"`
+		DeliveryMode string `json:"delivery_mode"`
+		Stages       []struct {
 			ID     string `json:"id"`
 			Status string `json:"status"`
 		} `json:"stages"`
 	}
 	if err := json.Unmarshal(getResp.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
+	}
+	if got.DeliveryMode != "branch" {
+		t.Fatalf("GET delivery_mode=%q want branch", got.DeliveryMode)
 	}
 	if got.ID != created.ID {
 		t.Fatalf("run id=%q want %q", got.ID, created.ID)
@@ -267,7 +288,7 @@ func TestListRunsEndpoint(t *testing.T) {
 	reg.Register("fake", workertest.NewFakeWorker(map[string]worker.Result{
 		"build": {Status: worker.StatusSucceeded, Summary: "built"},
 	}))
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:       filepath.Join(dir, ".shuttle"),
 		Concurrency:    1,
 		DefaultWorker:  "fake",
@@ -330,7 +351,7 @@ func TestResumeEndpoint(t *testing.T) {
 	reg.Register("fake", workertest.NewFakeWorker(map[string]worker.Result{
 		"build": {Status: worker.StatusFailed, Summary: "failed"},
 	}))
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:       filepath.Join(dir, ".shuttle"),
 		Concurrency:    1,
 		DefaultWorker:  "fake",
@@ -431,7 +452,7 @@ func TestRetryEndpointWarnings(t *testing.T) {
 	reg.Register("fake", workertest.NewFakeWorker(map[string]worker.Result{
 		"build": {Status: worker.StatusFailed, Summary: "failed"},
 	}))
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:       filepath.Join(dir, ".shuttle"),
 		Concurrency:    1,
 		DefaultWorker:  "fake",
@@ -700,7 +721,7 @@ func newParityTestEnv(t *testing.T, fetch func(context.Context, string, string, 
 	reg.Register("fake", workertest.NewFakeWorker(map[string]worker.Result{
 		"build": {Status: worker.StatusSucceeded, Summary: "built"},
 	}))
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:       filepath.Join(dir, ".shuttle"),
 		Concurrency:    1,
 		DefaultWorker:  "fake",
@@ -904,7 +925,7 @@ func TestRunJSONIncludesOutputsMode(t *testing.T) {
 	reg.Register("fake", workertest.NewFakeWorker(map[string]worker.Result{
 		"plan": {Status: worker.StatusSucceeded, Summary: "planned"},
 	}))
-	cfg := &config.Config{WorkRoot: filepath.Join(dir, ".shuttle"), Concurrency: 1, DefaultWorker: "fake", DefaultTimeout: 5 * time.Minute}
+	cfg := &config.Config{AllowUnrestricted: true, WorkRoot: filepath.Join(dir, ".shuttle"), Concurrency: 1, DefaultWorker: "fake", DefaultTimeout: 5 * time.Minute}
 	eng := pipeline.NewEngine(s, reg, cfg)
 	eng.RetryBackoff = 0
 	eng.TemplateLoader = func(id string) (*pipeline.Pipeline, error) {
@@ -1209,7 +1230,7 @@ func TestCreateRunAsyncReturnsBeforeCompletion(t *testing.T) {
 	}
 	reg := worker.NewRegistry(nil)
 	reg.Register("fake", bw)
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:       filepath.Join(dir, ".shuttle"),
 		Concurrency:    1,
 		DefaultWorker:  "fake",
@@ -1271,7 +1292,7 @@ func TestResumeApproveAsyncStatusCodes(t *testing.T) {
 		"a": {Status: worker.StatusSucceeded, Summary: "a ok"},
 		"c": {Status: worker.StatusSucceeded, Summary: "c ok"},
 	}))
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:       filepath.Join(dir, ".shuttle"),
 		Concurrency:    1,
 		DefaultWorker:  "fake",
@@ -1341,7 +1362,7 @@ func TestDriveSingleFlightConflict(t *testing.T) {
 	}
 	reg := worker.NewRegistry(nil)
 	reg.Register("fake", bw)
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:       filepath.Join(dir, ".shuttle"),
 		Concurrency:    1,
 		DefaultWorker:  "fake",
@@ -1405,7 +1426,7 @@ func TestRetryAsyncReturns201BeforeCompletion(t *testing.T) {
 	reg.Register("fake", workertest.NewFakeWorker(map[string]worker.Result{
 		"build": {Status: worker.StatusFailed, Summary: "failed"},
 	}))
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:       filepath.Join(dir, ".shuttle"),
 		Concurrency:    1,
 		DefaultWorker:  "fake",

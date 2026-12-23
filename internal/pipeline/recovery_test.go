@@ -188,6 +188,9 @@ func TestResumeAfterCandidateMovesInvalidatesEvidenceAndRestartsImplement(t *tes
 	if run.CandidateSHA != "" || run.CheckedSHA != "" || run.ApprovedSHA != "" || run.DeliveredSHA != "" {
 		t.Fatalf("stale evidence remained after drift: candidate=%q checked=%q approved=%q delivered=%q", run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA)
 	}
+	if head, err := getHeadCommit(run.CWD); err != nil || head != run.BaseSHA {
+		t.Fatalf("recovered worktree HEAD=%q err=%v; want persisted base %q", head, err, run.BaseSHA)
+	}
 	if stages := stageMap(t, eng, runID); stages["implement"].Status != store.StageStatusReady || stages["test"].Status != store.StageStatusPending {
 		t.Fatalf("resume did not restart implementation: implement=%q test=%q", stages["implement"].Status, stages["test"].Status)
 	}
@@ -225,7 +228,8 @@ func TestResumeAfterDirtyCandidateInvalidatesEvidenceAndRestartsImplement(t *tes
 	if run.CandidateSHA == "" || run.CheckedSHA != run.CandidateSHA {
 		t.Fatalf("precondition candidate=%q checked=%q", run.CandidateSHA, run.CheckedSHA)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "uncommitted.txt"), []byte("dirty"), 0o644); err != nil {
+	oldWorktree := run.WorktreePath
+	if err := os.WriteFile(filepath.Join(run.CWD, "uncommitted.txt"), []byte("dirty"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := eng.ResumePrepare(context.Background(), runID); err != nil {
@@ -238,8 +242,63 @@ func TestResumeAfterDirtyCandidateInvalidatesEvidenceAndRestartsImplement(t *tes
 	if run.CandidateSHA != "" || run.CheckedSHA != "" {
 		t.Fatalf("stale evidence remained after dirty checkout: candidate=%q checked=%q", run.CandidateSHA, run.CheckedSHA)
 	}
+	if run.WorktreePath == oldWorktree {
+		t.Fatalf("dirty worktree %q was reused instead of preserved and replaced", oldWorktree)
+	}
+	if got, err := os.ReadFile(filepath.Join(oldWorktree, "uncommitted.txt")); err != nil || string(got) != "dirty" {
+		t.Fatalf("old dirty worktree content=%q err=%v; want preserved", got, err)
+	}
 	if stages := stageMap(t, eng, runID); stages["implement"].Status != store.StageStatusReady {
 		t.Fatalf("implement stage=%q want ready after dirty checkout", stages["implement"].Status)
+	}
+}
+
+func TestResumeRecreatesMissingRunWorktreeAtVerifiedCandidate(t *testing.T) {
+	dir := setupRepoWithOrigin(t, "shuttle/issue-42")
+	eng, _ := newTestEngine(t, map[string]worker.Result{
+		"implement": {Status: worker.StatusSucceeded, Summary: "implemented"},
+		"test":      {Status: worker.StatusSucceeded, Summary: "tests passed"},
+		"review":    {Status: worker.StatusFailed, Summary: "review failed"},
+	})
+	eng.Cfg.Test.Command = []string{"echo", "tests"}
+	pl := &Pipeline{ID: "sdlc", Stages: []Stage{
+		{ID: "implement", Worker: "fake"},
+		{ID: "test", Worker: "fake", DependsOn: []string{"implement"}},
+		{ID: "review", Worker: "fake", DependsOn: []string{"test"}},
+	}}
+	eng.TemplateLoader = func(string) (*Pipeline, error) { return pl, nil }
+	runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir, IssueRef: "acme/widget#42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	run, err := eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.CandidateSHA == "" || run.CheckedSHA != run.CandidateSHA {
+		t.Fatalf("precondition candidate=%q checked=%q", run.CandidateSHA, run.CheckedSHA)
+	}
+	if err := eng.worktreeManager().Remove(context.Background(), dir, run.WorktreePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.ResumePrepare(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	run, err = eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.CandidateSHA == "" || run.CheckedSHA != run.CandidateSHA {
+		t.Fatalf("candidate evidence was invalidated despite matching remote: candidate=%q checked=%q", run.CandidateSHA, run.CheckedSHA)
+	}
+	if exists, err := WorktreePathExists(run.WorktreePath); err != nil || !exists {
+		t.Fatalf("reconstructed worktree exists=%v err=%v", exists, err)
+	}
+	if stages := stageMap(t, eng, runID); stages["review"].Status != store.StageStatusReady {
+		t.Fatalf("review stage=%q want ready after recovery", stages["review"].Status)
 	}
 }
 

@@ -33,7 +33,7 @@ func newTestEngine(t *testing.T, results map[string]worker.Result) (*Engine, str
 	reg := worker.NewRegistry(nil)
 	reg.Register("fake", workertest.NewFakeWorker(results))
 
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:       filepath.Join(dir, ".shuttle"),
 		Concurrency:    2,
 		DefaultWorker:  "fake",
@@ -43,6 +43,64 @@ func newTestEngine(t *testing.T, results map[string]worker.Result) (*Engine, str
 	eng := NewEngine(s, reg, cfg)
 	eng.RetryBackoff = 0
 	return eng, dir
+}
+
+func noOpWorktreeManager() *WorktreeManager {
+	return newWorktreeManager(func(context.Context, string, ...string) ([]byte, error) { return nil, nil })
+}
+
+func TestStartRunRequiresExplicitLocalExecutionConsent(t *testing.T) {
+	eng, dir := newTestEngine(t, nil)
+	eng.Cfg.AllowUnrestricted = false
+	_, err := eng.StartRun(context.Background(), StartParams{
+		TemplateID: "consent",
+		Pipeline:   &Pipeline{ID: "consent", Stages: []Stage{{ID: "build"}}},
+		CWD:        dir,
+	})
+	if err == nil || !strings.Contains(err.Error(), "explicit consent") {
+		t.Fatalf("StartRun() error = %v, want explicit consent error", err)
+	}
+	runs, listErr := eng.Store.ListRuns(store.ListRunsOpts{Limit: 10})
+	if listErr != nil {
+		t.Fatal(listErr)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("runs persisted without consent: %+v", runs)
+	}
+}
+
+func TestTickRechecksConsentBeforeResumingLocalWorkers(t *testing.T) {
+	eng, dir := newTestEngine(t, map[string]worker.Result{"build": {Status: worker.StatusSucceeded, Summary: "built"}})
+	pl := &Pipeline{ID: "consent", Stages: []Stage{{ID: "build", Worker: "fake"}}}
+	eng.TemplateLoader = func(string) (*Pipeline, error) { return pl, nil }
+	runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Cfg.AllowUnrestricted = false
+	if _, err := eng.Tick(context.Background(), runID); err == nil || !strings.Contains(err.Error(), "explicit consent") {
+		t.Fatalf("Tick() error = %v, want explicit consent error", err)
+	}
+	if got, err := eng.Store.GetRun(runID); err != nil || got.Status != store.RunStatusRunning {
+		t.Fatalf("run status=%q err=%v; want running after rejected dispatch", got.Status, err)
+	}
+}
+
+func TestRequiredSandboxOverridesUnrestrictedConsent(t *testing.T) {
+	if caps := worker.LocalSandbox(); caps.FilesystemReadOnly && caps.RunDirWritable {
+		t.Skip("platform provides the required sandbox backend")
+	}
+	eng, dir := newTestEngine(t, nil)
+	eng.Cfg.AllowUnrestricted = true
+	eng.Cfg.LocalSandbox = true
+	_, err := eng.StartRun(context.Background(), StartParams{
+		TemplateID: "sandbox",
+		Pipeline:   &Pipeline{ID: "sandbox", Stages: []Stage{{ID: "build"}}},
+		CWD:        dir,
+	})
+	if err == nil || !strings.Contains(err.Error(), "local sandbox was required but is unavailable") {
+		t.Fatalf("StartRun() error = %v, want unavailable sandbox error", err)
+	}
 }
 
 func stageMap(t *testing.T, eng *Engine, runID string) map[string]store.StageRun {
@@ -74,6 +132,97 @@ func TestStartRunRejectsMissingWorkerBeforePersistingRun(t *testing.T) {
 	}
 	if len(runs) != 0 {
 		t.Fatalf("persisted %d runs after rejected start", len(runs))
+	}
+}
+
+func TestStartRunCreatesIsolatedWorktreeWithoutChangingRegisteredCheckout(t *testing.T) {
+	dir := setupRepoWithOrigin(t, "shuttle/issue-42")
+	userFile := filepath.Join(dir, "user-uncommitted.txt")
+	if err := os.WriteFile(userFile, []byte("keep this"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	eng, _ := newTestEngine(t, map[string]worker.Result{"implement": {Status: worker.StatusSucceeded, Summary: "ready"}})
+	eng.Cfg.WorkRoot = filepath.Join(dir, ".shuttle")
+	pl := &Pipeline{ID: "isolated", Stages: []Stage{{ID: "implement", Worker: "fake"}}}
+	runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir, IssueRef: "acme/widget#42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.CWD == dir || run.CWD != run.WorktreePath || run.RepoPath != dir {
+		t.Fatalf("workspace paths: cwd=%q worktree=%q repo=%q", run.CWD, run.WorktreePath, run.RepoPath)
+	}
+	if _, err := os.Stat(run.WorktreePath); err != nil {
+		t.Fatalf("worktree missing: %v", err)
+	}
+	if got, err := os.ReadFile(userFile); err != nil || string(got) != "keep this" {
+		t.Fatalf("registered checkout file=%q err=%v", got, err)
+	}
+	if head, err := currentHeadCommit(run.CWD); err != nil || head != run.BaseSHA {
+		t.Fatalf("worktree HEAD=%q err=%v, base=%s", head, err, run.BaseSHA)
+	}
+	if status, err := runGitWorktreeCommand(context.Background(), run.CWD, "status", "--porcelain"); err != nil || strings.TrimSpace(string(status)) != "" {
+		t.Fatalf("new worktree status=%q err=%v; want clean", status, err)
+	}
+}
+
+func TestStartRunRejectsReservedTargetBranch(t *testing.T) {
+	dir := setupRepoWithOrigin(t, "shuttle/issue-42")
+	eng, _ := newTestEngine(t, map[string]worker.Result{"implement": {Status: worker.StatusSucceeded}})
+	eng.Cfg.WorkRoot = filepath.Join(dir, ".shuttle")
+	pl := &Pipeline{ID: "reserved", Stages: []Stage{{ID: "implement", Worker: "fake"}}}
+	firstID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir, IssueRef: "acme/widget#42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir, IssueRef: "acme/widget#42"})
+	if err == nil || !strings.Contains(err.Error(), firstID) || !strings.Contains(err.Error(), "reserved by run") {
+		t.Fatalf("second StartRun() error=%v, want actionable reservation conflict for %s", err, firstID)
+	}
+	runs, err := eng.Store.ListRuns(store.ListRunsOpts{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].ID != firstID {
+		t.Fatalf("runs=%v, want only owner %s", runs, firstID)
+	}
+}
+
+func TestDifferentIssuesReceiveIndependentWorktrees(t *testing.T) {
+	dir := setupRepoWithOrigin(t, "main")
+	eng, _ := newTestEngine(t, map[string]worker.Result{"implement": {Status: worker.StatusSucceeded}})
+	firstPipeline := &Pipeline{ID: "independent-a", Stages: []Stage{{ID: "implement", Worker: "fake"}}}
+	secondPipeline := &Pipeline{ID: "independent-b", Stages: []Stage{{ID: "implement", Worker: "fake"}}}
+	firstID, err := eng.StartRun(context.Background(), StartParams{TemplateID: firstPipeline.ID, Pipeline: firstPipeline, CWD: dir, IssueRef: "acme/widget#42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondID, err := eng.StartRun(context.Background(), StartParams{TemplateID: secondPipeline.ID, Pipeline: secondPipeline, CWD: dir, IssueRef: "acme/widget#43"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := eng.Store.GetRun(firstID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := eng.Store.GetRun(secondID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.WorktreePath == second.WorktreePath || first.CWD == second.CWD {
+		t.Fatalf("runs share workspace: first=%q second=%q", first.CWD, second.CWD)
+	}
+	if err := os.WriteFile(filepath.Join(first.CWD, "private-change.txt"), []byte("issue 42"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(second.CWD, "private-change.txt")); !os.IsNotExist(err) {
+		t.Fatalf("issue 43 saw issue 42's workspace file: stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "private-change.txt")); !os.IsNotExist(err) {
+		t.Fatalf("registered checkout saw worktree file: stat err=%v", err)
 	}
 }
 
@@ -300,6 +449,221 @@ func TestCustomDeliveryWorkerDoesNotClaimDeliveredSHA(t *testing.T) {
 	}
 	if run.Status != store.RunStatusFailed || run.ApprovedSHA != run.CandidateSHA || run.DeliveredSHA != "" {
 		t.Fatalf("status=%q candidate=%q checked=%q approved=%q delivered=%q", run.Status, run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA)
+	}
+}
+
+type localCommitWorker struct{ t *testing.T }
+
+func (w localCommitWorker) Name() string { return "local-commit" }
+
+func (w localCommitWorker) Execute(ctx context.Context, req worker.Request) (worker.Result, error) {
+	if req.StageID != "implement" {
+		return worker.Result{Status: worker.StatusSucceeded, Summary: "ok"}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return worker.Result{Status: worker.StatusFailed}, err
+	}
+	runGitTestCommand(w.t, req.WorkDir, "checkout", "-B", req.Branch)
+	if err := os.WriteFile(filepath.Join(req.WorkDir, "local-change.txt"), []byte("local change "+req.RunID+"\n"), 0o644); err != nil {
+		return worker.Result{Status: worker.StatusFailed}, err
+	}
+	runGitTestCommand(w.t, req.WorkDir, "add", "local-change.txt")
+	runGitTestCommand(w.t, req.WorkDir, "-c", "user.name=Shuttle Test", "-c", "user.email=shuttle-test@example.invalid", "commit", "-m", "local implementation")
+	return worker.Result{Status: worker.StatusSucceeded, Summary: "implemented locally"}, nil
+}
+
+func TestLocalDeliveryModesNeedNoRemoteAndExportVerifiedOutputs(t *testing.T) {
+	for _, mode := range []string{"branch", "patch"} {
+		t.Run(mode, func(t *testing.T) {
+			oldRemote := getRemoteBranchCommit
+			oldGH := preflightGHRunner
+			t.Cleanup(func() { getRemoteBranchCommit, preflightGHRunner = oldRemote, oldGH })
+			getRemoteBranchCommit = func(string, string) (string, bool, error) {
+				t.Fatal("local delivery queried a remote branch")
+				return "", false, nil
+			}
+			preflightGHRunner = ghRunnerFunc(func(string, ...string) ([]byte, error) { t.Fatal("local delivery ran gh preflight"); return nil, nil })
+			repoPath, baseSHA := initWorktreeTestRepo(t)
+			eng, _ := newTestEngine(t, nil)
+			eng.Registry.Register("local-commit", localCommitWorker{t: t})
+			eng.Cfg.Test.Command = []string{"true"}
+			pl := &Pipeline{ID: "local-delivery", Stages: []Stage{
+				{ID: "implement", Worker: "local-commit"},
+				{ID: "test", Worker: "shell", DependsOn: []string{"implement"}},
+				{ID: "open_pr", Worker: "shell", DependsOn: []string{"test"}},
+			}}
+			runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: repoPath, IssueRef: "acme/widget#42", DeliveryMode: mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+				t.Fatal(err)
+			}
+			run, err := eng.Store.GetRun(runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			branch := "shuttle/issue-42"
+			if run.Status != store.RunStatusSucceeded || run.DeliveryMode != mode || run.CandidateSHA == "" || run.DeliveredSHA != run.CandidateSHA {
+				t.Fatalf("run status=%s mode=%s candidate=%s delivered=%s", run.Status, run.DeliveryMode, run.CandidateSHA, run.DeliveredSHA)
+			}
+			if run.BaseSHA != baseSHA {
+				t.Fatalf("base SHA=%s want %s", run.BaseSHA, baseSHA)
+			}
+			if got := runGitTestCommand(t, repoPath, "remote"); got != "" {
+				t.Fatalf("test fixture unexpectedly has remote %q", got)
+			}
+			if got := runGitTestCommand(t, repoPath, "status", "--porcelain"); got != "" {
+				t.Fatalf("original checkout is dirty: %s", got)
+			}
+			if got := runGitTestCommand(t, repoPath, "branch", "--list", branch); strings.TrimSpace(got) == "" {
+				t.Fatalf("verified local branch %q was not retained", branch)
+			}
+			if _, err := os.Stat(filepath.Join(run.RunDir, "artifacts", "delivery.json")); err != nil {
+				t.Fatalf("delivery metadata missing: %v", err)
+			}
+			if mode == "patch" {
+				patch := filepath.Join(run.RunDir, "artifacts", "delivery.patch")
+				if _, err := os.Stat(patch); err != nil {
+					t.Fatalf("delivery patch missing: %v", err)
+				}
+				if out := runGitTestCommand(t, repoPath, "apply", "--check", patch); out != "" {
+					t.Fatalf("git apply --check output=%q", out)
+				}
+			} else if _, err := os.Stat(filepath.Join(run.RunDir, "artifacts", "delivery.patch")); !os.IsNotExist(err) {
+				t.Fatalf("branch mode unexpectedly created patch: %v", err)
+			}
+		})
+	}
+}
+
+type cancelLocalWorker struct{ started chan struct{} }
+
+func (w cancelLocalWorker) Name() string { return "cancel-local" }
+
+func (w cancelLocalWorker) Execute(ctx context.Context, req worker.Request) (worker.Result, error) {
+	close(w.started)
+	<-ctx.Done()
+	return worker.Result{Status: worker.StatusFailed}, ctx.Err()
+}
+
+func TestLocalDeliveryFailedCheckDoesNotPublishAndRetryKeepsMode(t *testing.T) {
+	repoPath, _ := initWorktreeTestRepo(t)
+	eng, _ := newTestEngine(t, nil)
+	eng.Registry.Register("local-commit", localCommitWorker{t: t})
+	eng.Cfg.Test.Command = []string{"sh", "-c", "exit 1"}
+	pl := &Pipeline{ID: "local-retry", Stages: []Stage{
+		{ID: "implement", Worker: "local-commit"},
+		{ID: "test", Worker: "shell", DependsOn: []string{"implement"}},
+		{ID: "open_pr", Worker: "shell", DependsOn: []string{"test"}},
+	}}
+	eng.TemplateLoader = func(id string) (*Pipeline, error) { return pl, nil }
+	runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: repoPath, IssueRef: "acme/widget#42", SpecContent: "local retry spec", DeliveryMode: "patch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parent.Status != store.RunStatusFailed || parent.DeliveryMode != "patch" || parent.CandidateSHA == "" || parent.DeliveredSHA != "" {
+		t.Fatalf("failed check run status=%s mode=%s candidate=%s delivered=%s", parent.Status, parent.DeliveryMode, parent.CandidateSHA, parent.DeliveredSHA)
+	}
+	if _, err := os.Stat(filepath.Join(parent.RunDir, "artifacts", "delivery.patch")); !os.IsNotExist(err) {
+		t.Fatalf("failed checks produced a delivery patch: %v", err)
+	}
+	eng.Cfg.Test.Command = []string{"true"}
+	retry, err := eng.RetryRun(context.Background(), runID, RetryParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := eng.Store.GetRun(retry.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.DeliveryMode != "patch" || child.CandidateSHA == "" || child.DeliveredSHA != child.CandidateSHA {
+		t.Fatalf("retry mode=%q want patch", child.DeliveryMode)
+	}
+	if _, err := os.Stat(filepath.Join(child.RunDir, "artifacts", "delivery.patch")); err != nil {
+		t.Fatalf("retry did not export patch: %v", err)
+	}
+}
+
+func TestLocalRetryRestoresParentBranchWhenChildCreationFails(t *testing.T) {
+	repoPath, _ := initWorktreeTestRepo(t)
+	eng, _ := newTestEngine(t, nil)
+	eng.Registry.Register("local-commit", localCommitWorker{t: t})
+	eng.Cfg.Test.Command = []string{"sh", "-c", "exit 1"}
+	pl := &Pipeline{ID: "local-retry-rollback", Stages: []Stage{
+		{ID: "implement", Worker: "local-commit"},
+		{ID: "test", Worker: "shell", DependsOn: []string{"implement"}},
+		{ID: "open_pr", Worker: "shell", DependsOn: []string{"test"}},
+	}}
+	eng.TemplateLoader = func(string) (*Pipeline, error) { return pl, nil }
+	runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: repoPath, IssueRef: "acme/widget#43", SpecContent: "local retry rollback spec", DeliveryMode: "branch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parent.CandidateSHA == "" {
+		t.Fatal("failed parent did not capture its local candidate")
+	}
+
+	eng.Cfg.Test.Command = []string{"true"}
+	eng.Worktrees = newWorktreeManager(func(context.Context, string, ...string) ([]byte, error) {
+		return nil, fmt.Errorf("injected child worktree creation failure")
+	})
+	if _, err := eng.RetryPrepare(context.Background(), runID, RetryParams{}); err == nil || !strings.Contains(err.Error(), "injected child worktree creation failure") {
+		t.Fatalf("RetryPrepare error = %v, want injected worktree creation failure", err)
+	}
+	if err := verifyLocalCandidate(parent.CWD, "shuttle/issue-43", parent.CandidateSHA); err != nil {
+		t.Fatalf("failed retry did not restore parent candidate branch: %v", err)
+	}
+
+	eng.Worktrees = nil
+	if _, err := eng.RetryRun(context.Background(), runID, RetryParams{}); err != nil {
+		t.Fatalf("retry after rollback failed: %v", err)
+	}
+}
+
+func TestCancelledLocalDeliveryDoesNotPublish(t *testing.T) {
+	repoPath, _ := initWorktreeTestRepo(t)
+	eng, _ := newTestEngine(t, nil)
+	started := make(chan struct{})
+	eng.Registry.Register("cancel-local", cancelLocalWorker{started: started})
+	pl := &Pipeline{ID: "cancel-local", Stages: []Stage{
+		{ID: "implement", Worker: "cancel-local"},
+		{ID: "open_pr", Worker: "shell", DependsOn: []string{"implement"}},
+	}}
+	runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: repoPath, IssueRef: "acme/widget#42", DeliveryMode: "branch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- eng.RunUntilBlockOrDone(context.Background(), runID) }()
+	<-started
+	if err := eng.Cancel(runID); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	run, err := eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.DeliveredSHA != "" {
+		t.Fatalf("cancelled run delivered %s", run.DeliveredSHA)
+	}
+	if _, err := os.Stat(filepath.Join(run.RunDir, "artifacts", "delivery.json")); !os.IsNotExist(err) {
+		t.Fatalf("cancelled run produced delivery metadata: %v", err)
 	}
 }
 
@@ -784,7 +1148,7 @@ func TestCancelInterruptsExecute(t *testing.T) {
 	reg := worker.NewRegistry(nil)
 	reg.Register("fake", fw)
 
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:      filepath.Join(dir, ".shuttle"),
 		Concurrency:   2,
 		DefaultWorker: "fake",
@@ -958,7 +1322,7 @@ func TestRenderPromptWithArtifact(t *testing.T) {
 	reg := worker.NewRegistry(nil)
 	reg.Register("capture", cw)
 
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:    filepath.Join(dir, ".shuttle"),
 		Concurrency: 2,
 	}
@@ -1020,7 +1384,7 @@ func TestRenderIncludesBranchAndShuttleBinForIssueRun(t *testing.T) {
 	reg := worker.NewRegistry(nil)
 	reg.Register("capture", cw)
 
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:    filepath.Join(dir, ".shuttle"),
 		Concurrency: 2,
 	}
@@ -1093,7 +1457,7 @@ func TestRenderMissingArtifactFailsStage(t *testing.T) {
 	reg := worker.NewRegistry(nil)
 	reg.Register("capture", cw)
 
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:    filepath.Join(dir, ".shuttle"),
 		Concurrency: 2,
 	}
@@ -1151,7 +1515,7 @@ func TestMalformedIssueRefFailsStageAtRender(t *testing.T) {
 	reg := worker.NewRegistry(nil)
 	reg.Register("capture", cw)
 
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:    filepath.Join(dir, ".shuttle"),
 		Concurrency: 2,
 	}
@@ -1365,6 +1729,7 @@ func TestImplementFailsWhenExpectedRemoteBranchMissing(t *testing.T) {
 		"implement": {Status: worker.StatusSucceeded, Summary: "impl ok"},
 	})
 	eng.Cfg.Concurrency = 1
+	eng.Worktrees = noOpWorktreeManager()
 	var progress bytes.Buffer
 	eng.Progress = &progress
 
@@ -1421,6 +1786,7 @@ func TestImplementSucceedsWithWarningWhenRemoteBranchCheckErrors(t *testing.T) {
 		"implement": {Status: worker.StatusSucceeded, Summary: "impl ok"},
 	})
 	eng.Cfg.Concurrency = 1
+	eng.Worktrees = noOpWorktreeManager()
 	var progress bytes.Buffer
 	eng.Progress = &progress
 
@@ -1476,6 +1842,7 @@ func TestImplementSucceedsWhenExpectedRemoteBranchPresent(t *testing.T) {
 		"implement": {Status: worker.StatusSucceeded, Summary: "impl ok"},
 	})
 	eng.Cfg.Concurrency = 1
+	eng.Worktrees = noOpWorktreeManager()
 
 	origIsGitRepo := isGitRepo
 	origGetRemoteBranchCommit := getRemoteBranchCommit
@@ -1525,6 +1892,7 @@ func TestImplementFinalizeFailSkipsBranchCompliance(t *testing.T) {
 		"implement": {Status: worker.StatusSucceeded, Summary: ""},
 	})
 	eng.Cfg.Concurrency = 1
+	eng.Worktrees = noOpWorktreeManager()
 
 	origIsGitRepo := isGitRepo
 	origVerifyRemoteBranch := verifyRemoteBranch
@@ -1761,7 +2129,7 @@ func TestEnginePassesShuttleStageEnv(t *testing.T) {
 	reg := worker.NewRegistry(nil)
 	reg.Register("capture", cw)
 
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:    filepath.Join(dir, ".shuttle"),
 		Concurrency: 1,
 	}

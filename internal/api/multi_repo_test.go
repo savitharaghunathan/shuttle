@@ -34,7 +34,7 @@ func newMultiTestRepo(t *testing.T, owner, name string) *api.RepoEngine {
 	reg.Register("fake", workertest.NewFakeWorker(map[string]worker.Result{
 		"build": {Status: worker.StatusSucceeded, Summary: "built"},
 	}))
-	cfg := &config.Config{
+	cfg := &config.Config{AllowUnrestricted: true,
 		WorkRoot:       filepath.Join(dir, ".shuttle"),
 		Concurrency:    1,
 		DefaultWorker:  "fake",

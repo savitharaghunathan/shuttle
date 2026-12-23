@@ -32,5 +32,8 @@ func TestOpenAPIDocumentsMultiRepo(t *testing.T) {
 		if _, ok := schema.Properties["repo"]; !ok {
 			t.Fatalf("schema %s has no repo property", name)
 		}
+		if _, ok := schema.Properties["delivery_mode"]; !ok {
+			t.Fatalf("schema %s has no delivery_mode property", name)
+		}
 	}
 }
