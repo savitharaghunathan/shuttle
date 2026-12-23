@@ -41,40 +41,89 @@ type Store struct {
 }
 
 type Run struct {
-	ID             string
-	TemplateID     string
-	Status         RunStatus
-	CWD            string
-	RepoPath       string
-	WorktreePath   string
-	ReservedBranch string
-	RunDir         string
-	Agent          string
-	Model          string
-	IssueRef       string
-	ParentRunID    string
-	Remote         bool
-	DeliveryMode   string
-	BaseSHA        string
-	CandidateSHA   string
-	CheckedSHA     string
-	ApprovedSHA    string
-	DeliveredSHA   string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID                   string
+	TemplateID           string
+	Status               RunStatus
+	CWD                  string
+	RepoPath             string
+	WorktreePath         string
+	ReservedBranch       string
+	RunDir               string
+	Agent                string
+	Model                string
+	IssueRef             string
+	ParentRunID          string
+	BudgetGroupID        string
+	BudgetMaxActiveMS    int64
+	BudgetMaxInvocations int
+	BudgetMaxRepairs     int
+	BudgetMaxCostMicros  int64
+	Remote               bool
+	DeliveryMode         string
+	BaseSHA              string
+	CandidateSHA         string
+	CheckedSHA           string
+	ApprovedSHA          string
+	DeliveredSHA         string
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
 }
 
 type StageRun struct {
-	ID        string
-	RunID     string
-	StageID   string
-	Worker    string
-	Status    StageStatus
-	Attempt   int
-	Retries   int
-	TimeoutMS *int64
-	Summary   *string
-	LogPath   *string
+	ID                string
+	RunID             string
+	StageID           string
+	Worker            string
+	Status            StageStatus
+	Attempt           int
+	Retries           int
+	TimeoutMS         *int64
+	Summary           *string
+	LogPath           *string
+	ApprovalStartedAt *time.Time
+	ApprovalWaitMS    int64
+}
+
+type WorkerAttempt struct {
+	ID                  string     `json:"id"`
+	RunID               string     `json:"run_id"`
+	StageID             string     `json:"stage_id"`
+	Attempt             int        `json:"attempt"`
+	Worker              string     `json:"worker"`
+	Agent               string     `json:"agent,omitempty"`
+	Model               string     `json:"model,omitempty"`
+	EngineID            string     `json:"-"`
+	StartedAt           time.Time  `json:"started_at"`
+	HeartbeatAt         time.Time  `json:"-"`
+	FinishedAt          *time.Time `json:"finished_at,omitempty"`
+	Status              string     `json:"status"`
+	ActiveMS            int64      `json:"active_ms"`
+	ReservedActiveMS    int64      `json:"-"`
+	InputTokens         *int64     `json:"input_tokens,omitempty"`
+	OutputTokens        *int64     `json:"output_tokens,omitempty"`
+	EstimatedCostMicros *int64     `json:"estimated_cost_usd_micros,omitempty"`
+	LogPath             string     `json:"log_path"`
+	CostTracked         bool       `json:"-"`
+}
+
+type BudgetSnapshot struct {
+	GroupID              string `json:"group_id"`
+	MaxActiveMS          int64  `json:"max_active_ms,omitempty"`
+	ActiveMS             int64  `json:"active_ms"`
+	ReservedActiveMS     int64  `json:"reserved_active_ms"`
+	RemainingActiveMS    *int64 `json:"remaining_active_ms"`
+	MaxInvocations       int    `json:"max_invocations,omitempty"`
+	Invocations          int    `json:"invocations"`
+	RemainingInvocations *int   `json:"remaining_invocations"`
+	MaxRepairs           int    `json:"max_repairs,omitempty"`
+	Repairs              int    `json:"repairs"`
+	RemainingRepairs     *int   `json:"remaining_repairs"`
+	MaxCostMicros        int64  `json:"max_cost_micros,omitempty"`
+	CostMicros           int64  `json:"cost_micros"`
+	RemainingCostMicros  *int64 `json:"remaining_cost_micros"`
+	CostKnown            bool   `json:"cost_known"`
+	ApprovalWaitMS       int64  `json:"approval_wait_ms"`
+	StopReason           string `json:"stop_reason,omitempty"`
 }
 
 type VerificationResult struct {
@@ -167,7 +216,7 @@ func Open(dbPath string) (*Store, error) {
 }
 
 func migrateRuns(db *sql.DB) error {
-	for _, col := range []string{"agent", "model", "issue_ref", "parent_run_id"} {
+	for _, col := range []string{"agent", "model", "issue_ref", "parent_run_id", "budget_group_id"} {
 		_, err := db.Exec(fmt.Sprintf("ALTER TABLE runs ADD COLUMN %s TEXT NOT NULL DEFAULT ''", col))
 		if err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 			return fmt.Errorf("add column %s: %w", col, err)
@@ -194,6 +243,18 @@ func migrateRuns(db *sql.DB) error {
 	if _, err := db.Exec(`INSERT OR IGNORE INTO run_worktrees (run_id, path, created_at) SELECT id, worktree_path, updated_at FROM runs WHERE worktree_path != ''`); err != nil {
 		return fmt.Errorf("backfill run worktree history: %w", err)
 	}
+	if _, err := db.Exec(`INSERT OR IGNORE INTO budget_groups (id) SELECT id FROM runs WHERE budget_group_id = ''`); err != nil {
+		return fmt.Errorf("backfill run budget groups: %w", err)
+	}
+	if _, err := db.Exec(`UPDATE runs SET budget_group_id = id WHERE budget_group_id = ''`); err != nil {
+		return fmt.Errorf("backfill run budget group ids: %w", err)
+	}
+	for _, col := range []string{"approval_started_at TEXT", "approval_wait_ms INTEGER NOT NULL DEFAULT 0"} {
+		name := strings.Fields(col)[0]
+		if _, err := db.Exec(fmt.Sprintf("ALTER TABLE stage_runs ADD COLUMN %s", col)); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return fmt.Errorf("add stage_runs column %s: %w", name, err)
+		}
+	}
 	return nil
 }
 
@@ -205,7 +266,16 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+func insertBudgetGroup(tx *sql.Tx, run Run) error {
+	_, err := tx.Exec(`INSERT OR IGNORE INTO budget_groups (id, max_active_ms, max_invocations, max_repairs, max_cost_micros)
+VALUES (?, ?, ?, ?, ?)`, run.BudgetGroupID, run.BudgetMaxActiveMS, run.BudgetMaxInvocations, run.BudgetMaxRepairs, run.BudgetMaxCostMicros)
+	return err
+}
+
 func (s *Store) CreateRun(run Run) error {
+	if run.BudgetGroupID == "" {
+		run.BudgetGroupID = run.ID
+	}
 	if run.DeliveryMode == "" {
 		run.DeliveryMode = "pr"
 	}
@@ -226,9 +296,12 @@ func (s *Store) CreateRun(run Run) error {
 		return fmt.Errorf("begin create run: %w", err)
 	}
 	defer tx.Rollback()
+	if err := insertBudgetGroup(tx, run); err != nil {
+		return fmt.Errorf("create budget group for run %s: %w", run.ID, err)
+	}
 	_, err = tx.Exec(`
-	INSERT INTO runs (id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	INSERT INTO runs (id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, budget_group_id, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.ID,
 		run.TemplateID,
 		string(run.Status),
@@ -248,6 +321,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.CheckedSHA,
 		run.ApprovedSHA,
 		run.DeliveredSHA,
+		run.BudgetGroupID,
 		formatTime(run.CreatedAt),
 		formatTime(run.UpdatedAt),
 	)
@@ -264,6 +338,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 }
 
 func (s *Store) CreateRunAndStageRuns(run Run, stages []StageRun) error {
+	if run.BudgetGroupID == "" {
+		run.BudgetGroupID = run.ID
+	}
 	if run.DeliveryMode == "" {
 		run.DeliveryMode = "pr"
 	}
@@ -272,6 +349,18 @@ func (s *Store) CreateRunAndStageRuns(run Run, stages []StageRun) error {
 		return fmt.Errorf("begin create run: %w", err)
 	}
 	defer tx.Rollback()
+	if err := insertBudgetGroup(tx, run); err != nil {
+		return fmt.Errorf("create budget group for run %s: %w", run.ID, err)
+	}
+	if run.ParentRunID != "" {
+		reserved, err := tx.Exec(`UPDATE budget_groups SET repairs = repairs + 1 WHERE id = ? AND (max_repairs = 0 OR repairs < max_repairs) AND stop_reason = ''`, run.BudgetGroupID)
+		if err != nil {
+			return fmt.Errorf("reserve child retry budget: %w", err)
+		}
+		if n, _ := reserved.RowsAffected(); n == 0 {
+			return fmt.Errorf("repair budget exhausted")
+		}
+	}
 	now := time.Now().UTC()
 	if run.CreatedAt.IsZero() {
 		run.CreatedAt = now
@@ -283,9 +372,9 @@ func (s *Store) CreateRunAndStageRuns(run Run, stages []StageRun) error {
 	if run.Remote {
 		remote = 1
 	}
-	_, err = tx.Exec(`INSERT INTO runs (id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err = tx.Exec(`INSERT INTO runs (id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, budget_group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.ID, run.TemplateID, string(run.Status), run.CWD, run.RepoPath, run.WorktreePath, run.ReservedBranch, run.RunDir, run.Agent, run.Model, run.IssueRef, run.ParentRunID, remote, run.DeliveryMode,
-		run.BaseSHA, run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA, formatTime(run.CreatedAt), formatTime(run.UpdatedAt))
+		run.BaseSHA, run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA, run.BudgetGroupID, formatTime(run.CreatedAt), formatTime(run.UpdatedAt))
 	if err != nil {
 		return fmt.Errorf("create run %s: %w", run.ID, err)
 	}
@@ -333,7 +422,7 @@ func (s *Store) CreateRunAndStageRuns(run Run, stages []StageRun) error {
 
 func (s *Store) GetRun(id string) (Run, error) {
 	row := s.db.QueryRow(`
-SELECT id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at
+SELECT id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, budget_group_id, created_at, updated_at
 FROM runs
 WHERE id = ?`, id)
 
@@ -440,7 +529,7 @@ func (s *Store) ListRuns(opts ListRunsOpts) ([]Run, error) {
 		where = append(where, "created_at >= ?")
 		args = append(args, formatTime(opts.Since))
 	}
-	q := `SELECT id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at FROM runs`
+	q := `SELECT id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, budget_group_id, created_at, updated_at FROM runs`
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -466,7 +555,7 @@ func (s *Store) ListRuns(opts ListRunsOpts) ([]Run, error) {
 // ListExpiredSuccessfulRuns returns successful runs completed before the cutoff
 // that no longer hold a branch reservation.
 func (s *Store) ListExpiredSuccessfulRuns(before time.Time) ([]Run, error) {
-	query := `SELECT id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at
+	query := `SELECT id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, budget_group_id, created_at, updated_at
 FROM runs
 WHERE status = ? AND updated_at < ? AND NOT EXISTS (SELECT 1 FROM branch_reservations WHERE branch_reservations.run_id = runs.id)
 ORDER BY updated_at ASC, id ASC`
@@ -554,7 +643,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 
 func (s *Store) GetStageRuns(runID string) ([]StageRun, error) {
 	rows, err := s.db.Query(`
-SELECT id, run_id, stage_id, worker, status, attempt, retries, timeout_ms, summary, log_path
+SELECT id, run_id, stage_id, worker, status, attempt, retries, timeout_ms, summary, log_path, approval_started_at, approval_wait_ms
 FROM stage_runs
 WHERE run_id = ?
 ORDER BY id`, runID)
@@ -678,7 +767,7 @@ func insertRunWorktree(exec sqlExecer, runID, path, createdAt string) error {
 func (s *Store) UpdateStage(stage StageRun) error {
 	_, err := s.db.Exec(`
 UPDATE stage_runs
-SET status = ?, attempt = ?, retries = ?, timeout_ms = ?, summary = ?, log_path = ?
+SET status = ?, attempt = ?, retries = ?, timeout_ms = ?, summary = ?, log_path = ?, approval_started_at = ?, approval_wait_ms = ?
 WHERE id = ?`,
 		string(stage.Status),
 		stage.Attempt,
@@ -686,6 +775,8 @@ WHERE id = ?`,
 		stage.TimeoutMS,
 		stage.Summary,
 		stage.LogPath,
+		nullableTimeString(stage.ApprovalStartedAt),
+		stage.ApprovalWaitMS,
 		stage.ID,
 	)
 	if err != nil {
@@ -827,7 +918,7 @@ WHERE id = ?`)
 
 func (s *Store) ListWaitingApproval() ([]StageRun, error) {
 	rows, err := s.db.Query(`
-SELECT id, run_id, stage_id, worker, status, attempt, retries, timeout_ms, summary, log_path
+SELECT id, run_id, stage_id, worker, status, attempt, retries, timeout_ms, summary, log_path, approval_started_at, approval_wait_ms
 FROM stage_runs
 WHERE status = ?
 ORDER BY run_id, id`, string(StageStatusWaitingApproval))
@@ -841,6 +932,311 @@ ORDER BY run_id, id`, string(StageStatusWaitingApproval))
 		return nil, fmt.Errorf("scan waiting approval: %w", err)
 	}
 	return stages, nil
+}
+
+func (s *Store) GetBudgetSnapshot(groupID string) (BudgetSnapshot, error) {
+	var b BudgetSnapshot
+	var costKnown int
+	if err := s.db.QueryRow(`SELECT id, max_active_ms, active_ms, reserved_active_ms, max_invocations, invocations, max_repairs, repairs, max_cost_micros, cost_micros, cost_known, approval_wait_ms, stop_reason FROM budget_groups WHERE id = ?`, groupID).Scan(&b.GroupID, &b.MaxActiveMS, &b.ActiveMS, &b.ReservedActiveMS, &b.MaxInvocations, &b.Invocations, &b.MaxRepairs, &b.Repairs, &b.MaxCostMicros, &b.CostMicros, &costKnown, &b.ApprovalWaitMS, &b.StopReason); err != nil {
+		return BudgetSnapshot{}, fmt.Errorf("get budget group %s: %w", groupID, err)
+	}
+	b.CostKnown = costKnown != 0
+	if b.MaxActiveMS > 0 {
+		remaining := b.MaxActiveMS - b.ActiveMS - b.ReservedActiveMS
+		if remaining < 0 {
+			remaining = 0
+		}
+		b.RemainingActiveMS = &remaining
+	}
+	if b.MaxInvocations > 0 {
+		remaining := b.MaxInvocations - b.Invocations
+		if remaining < 0 {
+			remaining = 0
+		}
+		b.RemainingInvocations = &remaining
+	}
+	if b.MaxRepairs > 0 {
+		remaining := b.MaxRepairs - b.Repairs
+		if remaining < 0 {
+			remaining = 0
+		}
+		b.RemainingRepairs = &remaining
+	}
+	if b.MaxCostMicros > 0 && b.CostKnown {
+		remaining := b.MaxCostMicros - b.CostMicros
+		if remaining < 0 {
+			remaining = 0
+		}
+		b.RemainingCostMicros = &remaining
+	}
+	return b, nil
+}
+
+func (s *Store) SetBudgetStopReason(groupID, reason string) error {
+	if _, err := s.db.Exec(`UPDATE budget_groups SET stop_reason = ? WHERE id = ? AND stop_reason = ''`, reason, groupID); err != nil {
+		return fmt.Errorf("set budget stop reason: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ReserveActive(groupID string, millis int64) error {
+	if millis <= 0 {
+		return fmt.Errorf("active-time budget exhausted")
+	}
+	result, err := s.db.Exec(`UPDATE budget_groups SET reserved_active_ms = reserved_active_ms + ?
+WHERE id = ? AND (max_active_ms = 0 OR active_ms + reserved_active_ms + ? <= max_active_ms) AND stop_reason = ''`, millis, groupID, millis)
+	if err != nil {
+		return fmt.Errorf("reserve active-time budget: %w", err)
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		_, _ = s.db.Exec(`UPDATE budget_groups SET stop_reason = 'active-time budget exhausted' WHERE id = ? AND stop_reason = '' AND max_active_ms > 0 AND active_ms + reserved_active_ms >= max_active_ms`, groupID)
+		return fmt.Errorf("active-time budget exhausted")
+	}
+	return nil
+}
+
+func (s *Store) ReserveInvocation(groupID string) error {
+	result, err := s.db.Exec(`UPDATE budget_groups SET invocations = invocations + 1
+WHERE id = ? AND (max_invocations = 0 OR invocations < max_invocations) AND stop_reason = ''`, groupID)
+	if err != nil {
+		return fmt.Errorf("reserve agent invocation: %w", err)
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		_, _ = s.db.Exec(`UPDATE budget_groups SET stop_reason = 'agent invocation budget exhausted' WHERE id = ? AND stop_reason = '' AND max_invocations > 0 AND invocations >= max_invocations`, groupID)
+		return fmt.Errorf("agent invocation budget exhausted")
+	}
+	return nil
+}
+
+func (s *Store) StartWorkerAttempt(attempt WorkerAttempt) error {
+	return insertWorkerAttempt(s.db, attempt)
+}
+
+func insertWorkerAttempt(exec sqlExecer, attempt WorkerAttempt) error {
+	_, err := exec.Exec(`INSERT INTO worker_attempts (id, run_id, stage_id, attempt, worker, agent, model, engine_id, started_at, heartbeat_at, status, reserved_active_ms, log_path)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`, attempt.ID, attempt.RunID, attempt.StageID, attempt.Attempt, attempt.Worker, attempt.Agent, attempt.Model, attempt.EngineID, formatTime(attempt.StartedAt), formatTime(attempt.StartedAt), attempt.ReservedActiveMS, attempt.LogPath)
+	if err != nil {
+		return fmt.Errorf("start worker attempt %s/%s/%d: %w", attempt.RunID, attempt.StageID, attempt.Attempt, err)
+	}
+	return nil
+}
+
+func (s *Store) BeginWorkerAttempt(groupID string, attempt WorkerAttempt, countInvocation bool) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin worker budget reservation: %w", err)
+	}
+	defer tx.Rollback()
+	var maxActive, active, reserved int64
+	var maxInvocations, invocations int
+	var stopReason string
+	if err := tx.QueryRow(`SELECT max_active_ms, active_ms, reserved_active_ms, max_invocations, invocations, stop_reason FROM budget_groups WHERE id = ?`, groupID).Scan(&maxActive, &active, &reserved, &maxInvocations, &invocations, &stopReason); err != nil {
+		return fmt.Errorf("read worker budget reservation: %w", err)
+	}
+	if stopReason != "" {
+		return fmt.Errorf("run budget stopped: %s", stopReason)
+	}
+	if countInvocation && maxInvocations > 0 && invocations >= maxInvocations {
+		if _, err := tx.Exec(`UPDATE budget_groups SET stop_reason = 'agent invocation budget exhausted' WHERE id = ?`, groupID); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		return fmt.Errorf("agent invocation budget exhausted")
+	}
+	if maxActive > 0 && active+reserved+attempt.ReservedActiveMS > maxActive {
+		if _, err := tx.Exec(`UPDATE budget_groups SET stop_reason = 'active-time budget exhausted' WHERE id = ?`, groupID); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		return fmt.Errorf("active-time budget exhausted")
+	}
+	if _, err := tx.Exec(`UPDATE budget_groups SET invocations = invocations + ?, reserved_active_ms = reserved_active_ms + ? WHERE id = ?`, boolToInt(countInvocation), attempt.ReservedActiveMS, groupID); err != nil {
+		return fmt.Errorf("reserve worker budget: %w", err)
+	}
+	if err := insertWorkerAttempt(tx, attempt); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit worker budget reservation: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) UpdateWorkerAttemptHeartbeat(id string, at time.Time) error {
+	result, err := s.db.Exec(`UPDATE worker_attempts SET heartbeat_at = ? WHERE id = ? AND finished_at IS NULL`, formatTime(at), id)
+	if err != nil {
+		return fmt.Errorf("update worker attempt heartbeat: %w", err)
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return fmt.Errorf("worker attempt %s is no longer running", id)
+	}
+	return nil
+}
+
+func (s *Store) ListWorkerAttempts(runID string) ([]WorkerAttempt, error) {
+	rows, err := s.db.Query(`SELECT id, run_id, stage_id, attempt, worker, agent, model, engine_id, started_at, heartbeat_at, finished_at, status, active_ms, reserved_active_ms, input_tokens, output_tokens, estimated_cost_micros, log_path FROM worker_attempts WHERE run_id = ? ORDER BY started_at, id`, runID)
+	if err != nil {
+		return nil, fmt.Errorf("list worker attempts for run %s: %w", runID, err)
+	}
+	defer rows.Close()
+	attempts := make([]WorkerAttempt, 0)
+	for rows.Next() {
+		var a WorkerAttempt
+		var started string
+		var heartbeat string
+		var finished sql.NullString
+		if err := rows.Scan(&a.ID, &a.RunID, &a.StageID, &a.Attempt, &a.Worker, &a.Agent, &a.Model, &a.EngineID, &started, &heartbeat, &finished, &a.Status, &a.ActiveMS, &a.ReservedActiveMS, &a.InputTokens, &a.OutputTokens, &a.EstimatedCostMicros, &a.LogPath); err != nil {
+			return nil, fmt.Errorf("scan worker attempt: %w", err)
+		}
+		a.StartedAt, err = parseTime(started)
+		if err != nil {
+			return nil, err
+		}
+		a.HeartbeatAt, err = parseTime(heartbeat)
+		if err != nil {
+			return nil, err
+		}
+		if finished.Valid {
+			value, err := parseTime(finished.String)
+			if err != nil {
+				return nil, err
+			}
+			a.FinishedAt = &value
+		}
+		attempts = append(attempts, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate worker attempts: %w", err)
+	}
+	return attempts, nil
+}
+
+var ErrWorkerAttemptHeartbeatFresh = errors.New("worker attempt heartbeat is fresh")
+
+func (s *Store) FinishWorkerAttempt(groupID string, attempt WorkerAttempt) error {
+	return s.finishWorkerAttempt(groupID, attempt, nil)
+}
+
+func (s *Store) FinishStaleWorkerAttempt(groupID string, attempt WorkerAttempt, staleBefore time.Time) error {
+	return s.finishWorkerAttempt(groupID, attempt, &staleBefore)
+}
+
+func (s *Store) finishWorkerAttempt(groupID string, attempt WorkerAttempt, staleBefore *time.Time) error {
+	if attempt.FinishedAt == nil {
+		return fmt.Errorf("worker attempt finish time is required")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin finish worker attempt: %w", err)
+	}
+	defer tx.Rollback()
+	query := `UPDATE worker_attempts SET finished_at = ?, status = ?, active_ms = ?, input_tokens = ?, output_tokens = ?, estimated_cost_micros = ? WHERE id = ? AND finished_at IS NULL`
+	args := []any{formatTime(*attempt.FinishedAt), attempt.Status, attempt.ActiveMS, attempt.InputTokens, attempt.OutputTokens, attempt.EstimatedCostMicros, attempt.ID}
+	if staleBefore != nil {
+		query += ` AND heartbeat_at < ?`
+		args = append(args, formatTime(*staleBefore))
+	}
+	result, err := tx.Exec(query, args...)
+	if err != nil {
+		return fmt.Errorf("finish worker attempt: %w", err)
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		if staleBefore != nil {
+			return ErrWorkerAttemptHeartbeatFresh
+		}
+		return fmt.Errorf("worker attempt %s/%s/%d was not running", attempt.RunID, attempt.StageID, attempt.Attempt)
+	}
+	if !attempt.CostTracked {
+		if _, err := tx.Exec(`UPDATE budget_groups SET active_ms = active_ms + ?, reserved_active_ms = CASE WHEN reserved_active_ms >= ? THEN reserved_active_ms - ? ELSE 0 END, stop_reason = CASE WHEN max_active_ms > 0 AND active_ms + ? >= max_active_ms THEN 'active-time budget exhausted' ELSE stop_reason END WHERE id = ?`, attempt.ActiveMS, attempt.ReservedActiveMS, attempt.ReservedActiveMS, attempt.ActiveMS, groupID); err != nil {
+			return fmt.Errorf("record worker active time: %w", err)
+		}
+	} else if attempt.EstimatedCostMicros == nil {
+		if _, err := tx.Exec(`UPDATE budget_groups SET active_ms = active_ms + ?, reserved_active_ms = CASE WHEN reserved_active_ms >= ? THEN reserved_active_ms - ? ELSE 0 END, cost_known = 0, stop_reason = CASE WHEN max_cost_micros > 0 THEN 'worker returned unknown estimated cost' WHEN max_active_ms > 0 AND active_ms + ? >= max_active_ms THEN 'active-time budget exhausted' ELSE stop_reason END WHERE id = ?`, attempt.ActiveMS, attempt.ReservedActiveMS, attempt.ReservedActiveMS, attempt.ActiveMS, groupID); err != nil {
+			return fmt.Errorf("record unknown attempt cost: %w", err)
+		}
+	} else if _, err := tx.Exec(`UPDATE budget_groups SET active_ms = active_ms + ?, reserved_active_ms = CASE WHEN reserved_active_ms >= ? THEN reserved_active_ms - ? ELSE 0 END, cost_micros = cost_micros + ?, stop_reason = CASE WHEN max_cost_micros > 0 AND cost_micros + ? > max_cost_micros THEN 'estimated cost budget exhausted' WHEN max_active_ms > 0 AND active_ms + ? >= max_active_ms THEN 'active-time budget exhausted' ELSE stop_reason END WHERE id = ?`, attempt.ActiveMS, attempt.ReservedActiveMS, attempt.ReservedActiveMS, *attempt.EstimatedCostMicros, *attempt.EstimatedCostMicros, attempt.ActiveMS, groupID); err != nil {
+		return fmt.Errorf("record attempt usage: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit worker attempt usage: %w", err)
+	}
+	return nil
+}
+
+const staleWorkerAttemptAfter = 30 * time.Second
+
+func (s *Store) RecoverStaleWorkerAttempts(groupID string, now time.Time) error {
+	staleBeforeTime := now.Add(-staleWorkerAttemptAfter)
+	staleBefore := formatTime(staleBeforeTime)
+	rows, err := s.db.Query(`SELECT a.id, a.run_id, a.stage_id, a.attempt, a.worker, a.agent, a.model, a.engine_id, a.started_at, a.reserved_active_ms, a.log_path FROM worker_attempts a JOIN runs r ON r.id = a.run_id WHERE r.budget_group_id = ? AND a.finished_at IS NULL AND a.heartbeat_at < ?`, groupID, staleBefore)
+	if err != nil {
+		return fmt.Errorf("list interrupted worker attempts: %w", err)
+	}
+	var attempts []WorkerAttempt
+	for rows.Next() {
+		var a WorkerAttempt
+		var started string
+		if err := rows.Scan(&a.ID, &a.RunID, &a.StageID, &a.Attempt, &a.Worker, &a.Agent, &a.Model, &a.EngineID, &started, &a.ReservedActiveMS, &a.LogPath); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan interrupted worker attempt: %w", err)
+		}
+		a.StartedAt, err = parseTime(started)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		finished := now
+		a.FinishedAt = &finished
+		a.Status = "interrupted"
+		a.CostTracked = !map[string]bool{"manual": true, "shell": true, "exec": true, "intake": true}[a.Worker]
+		a.ActiveMS = now.Sub(a.StartedAt).Milliseconds()
+		if a.ActiveMS < 0 {
+			a.ActiveMS = 0
+		}
+		attempts = append(attempts, a)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, attempt := range attempts {
+		if err := s.FinishStaleWorkerAttempt(groupID, attempt, staleBeforeTime); errors.Is(err, ErrWorkerAttemptHeartbeatFresh) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if _, err := s.db.Exec(`UPDATE stage_runs SET status = CASE WHEN attempt <= retries THEN ? ELSE ? END, summary = ? WHERE run_id = ? AND stage_id = ? AND attempt = ? AND status = ?`, string(StageStatusReady), string(StageStatusFailed), "worker process interrupted; elapsed time charged to run budget", attempt.RunID, attempt.StageID, attempt.Attempt, string(StageStatusRunning)); err != nil {
+			return fmt.Errorf("recover stage after interrupted worker %s/%s: %w", attempt.RunID, attempt.StageID, err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) CloseApprovalWait(stage StageRun, now time.Time) error {
+	if stage.ApprovalStartedAt == nil {
+		return nil
+	}
+	delta := now.Sub(*stage.ApprovalStartedAt).Milliseconds()
+	if delta < 0 {
+		delta = 0
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin close approval wait: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE stage_runs SET approval_started_at = NULL, approval_wait_ms = approval_wait_ms + ? WHERE id = ?`, delta, stage.ID); err != nil {
+		return fmt.Errorf("close approval wait for stage %s: %w", stage.ID, err)
+	}
+	if _, err := tx.Exec(`UPDATE budget_groups SET approval_wait_ms = approval_wait_ms + ? WHERE id = (SELECT r.budget_group_id FROM runs r JOIN stage_runs s ON s.run_id = r.id WHERE s.id = ?)`, delta, stage.ID); err != nil {
+		return fmt.Errorf("record approval wait: %w", err)
+	}
+	return tx.Commit()
 }
 
 func scanRun(row interface {
@@ -871,6 +1267,7 @@ func scanRun(row interface {
 		&run.CheckedSHA,
 		&run.ApprovedSHA,
 		&run.DeliveredSHA,
+		&run.BudgetGroupID,
 		&createdAt,
 		&updatedAt,
 	); err != nil {
@@ -912,6 +1309,7 @@ func scanStageRun(row interface {
 }) (StageRun, error) {
 	var stage StageRun
 	var status string
+	var approvalStarted sql.NullString
 	if err := row.Scan(
 		&stage.ID,
 		&stage.RunID,
@@ -923,11 +1321,27 @@ func scanStageRun(row interface {
 		&stage.TimeoutMS,
 		&stage.Summary,
 		&stage.LogPath,
+		&approvalStarted,
+		&stage.ApprovalWaitMS,
 	); err != nil {
 		return StageRun{}, err
 	}
 	stage.Status = StageStatus(status)
+	if approvalStarted.Valid {
+		started, err := parseTime(approvalStarted.String)
+		if err != nil {
+			return StageRun{}, err
+		}
+		stage.ApprovalStartedAt = &started
+	}
 	return stage, nil
+}
+
+func nullableTimeString(value *time.Time) any {
+	if value == nil {
+		return nil
+	}
+	return formatTime(*value)
 }
 
 func formatTime(t time.Time) string {
@@ -959,6 +1373,7 @@ CREATE TABLE IF NOT EXISTS runs (
   ,checked_sha TEXT NOT NULL DEFAULT ''
   ,approved_sha TEXT NOT NULL DEFAULT ''
   ,delivered_sha TEXT NOT NULL DEFAULT ''
+  ,budget_group_id TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS stage_runs (
   id TEXT PRIMARY KEY,
@@ -971,7 +1386,44 @@ CREATE TABLE IF NOT EXISTS stage_runs (
   timeout_ms INTEGER,
   summary TEXT,
   log_path TEXT,
+  approval_started_at TEXT,
+  approval_wait_ms INTEGER NOT NULL DEFAULT 0,
   UNIQUE(run_id, stage_id)
+);
+CREATE TABLE IF NOT EXISTS budget_groups (
+  id TEXT PRIMARY KEY,
+  max_active_ms INTEGER NOT NULL DEFAULT 0,
+  active_ms INTEGER NOT NULL DEFAULT 0,
+  reserved_active_ms INTEGER NOT NULL DEFAULT 0,
+  max_invocations INTEGER NOT NULL DEFAULT 0,
+  invocations INTEGER NOT NULL DEFAULT 0,
+  max_repairs INTEGER NOT NULL DEFAULT 0,
+  repairs INTEGER NOT NULL DEFAULT 0,
+  max_cost_micros INTEGER NOT NULL DEFAULT 0,
+  cost_micros INTEGER NOT NULL DEFAULT 0,
+  cost_known INTEGER NOT NULL DEFAULT 1,
+  approval_wait_ms INTEGER NOT NULL DEFAULT 0,
+  stop_reason TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS worker_attempts (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  stage_id TEXT NOT NULL,
+  attempt INTEGER NOT NULL,
+  worker TEXT NOT NULL,
+  agent TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  engine_id TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  heartbeat_at TEXT NOT NULL,
+  finished_at TEXT,
+  status TEXT NOT NULL,
+  active_ms INTEGER NOT NULL DEFAULT 0,
+  reserved_active_ms INTEGER NOT NULL DEFAULT 0,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  estimated_cost_micros INTEGER,
+  log_path TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS verification_results (
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,

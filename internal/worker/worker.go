@@ -39,15 +39,24 @@ type Request struct {
 }
 
 type Result struct {
-	Status   Status
-	Summary  string
-	Outputs  map[string]string
-	ExitCode *int
+	Status              Status
+	Summary             string
+	Outputs             map[string]string
+	ExitCode            *int
+	InputTokens         *int64
+	OutputTokens        *int64
+	EstimatedCostMicros *int64
 }
 
 type Worker interface {
 	Name() string
 	Execute(ctx context.Context, req Request) (Result, error)
+}
+
+// CostReportingWorker declares whether every successful dispatch reports an estimated USD cost.
+type CostReportingWorker interface {
+	Worker
+	CanReportEstimatedCost() bool
 }
 
 type Registry struct {

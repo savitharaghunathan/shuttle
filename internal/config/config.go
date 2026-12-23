@@ -45,6 +45,14 @@ type VerificationConfig struct {
 	MaxDiffLines             int                 `yaml:"max_diff_lines,omitempty"`
 }
 
+// BudgetConfig bounds cumulative work performed by one run and its child retries.
+type BudgetConfig struct {
+	MaxActive                 time.Duration `yaml:"max_active,omitempty"`
+	MaxInvocations            int           `yaml:"max_invocations,omitempty"`
+	MaxRepairs                int           `yaml:"max_repairs,omitempty"`
+	MaxEstimatedCostUSDMicros int64         `yaml:"max_estimated_cost_usd_micros,omitempty"`
+}
+
 // Config is the top-level shuttle.yaml configuration.
 type Config struct {
 	DefaultWorker     string                  `yaml:"default_worker,omitempty"`
@@ -56,6 +64,7 @@ type Config struct {
 	DeliveryMode      string                  `yaml:"delivery_mode,omitempty"`
 	Concurrency       int                     `yaml:"concurrency,omitempty"`
 	DefaultTimeout    time.Duration           `yaml:"default_timeout,omitempty"`
+	Budgets           BudgetConfig            `yaml:"budgets,omitempty"`
 	Verification      VerificationConfig      `yaml:"verification,omitempty"`
 	Test              StageConfig             `yaml:"test,omitempty"`
 	OpenPR            StageConfig             `yaml:"open_pr,omitempty"`
@@ -74,6 +83,7 @@ type fileConfig struct {
 	DeliveryMode      string                      `yaml:"delivery_mode"`
 	Concurrency       int                         `yaml:"concurrency"`
 	DefaultTimeout    time.Duration               `yaml:"default_timeout"`
+	Budgets           BudgetConfig                `yaml:"budgets"`
 	Verification      VerificationConfig          `yaml:"verification"`
 	Test              StageConfig                 `yaml:"test"`
 	OpenPR            StageConfig                 `yaml:"open_pr"`
@@ -123,6 +133,7 @@ func applyDefaults(raw *fileConfig) *Config {
 		DeliveryMode:      raw.DeliveryMode,
 		Concurrency:       raw.Concurrency,
 		DefaultTimeout:    raw.DefaultTimeout,
+		Budgets:           raw.Budgets,
 		Verification:      raw.Verification,
 		Test:              raw.Test,
 		OpenPR:            raw.OpenPR,
@@ -178,6 +189,12 @@ func applyDefaults(raw *fileConfig) *Config {
 }
 
 func (c *Config) Validate() error {
+	if c.Budgets.MaxActive > 0 && c.Budgets.MaxActive < time.Millisecond {
+		return fmt.Errorf("budget max_active must be at least 1ms")
+	}
+	if c.Budgets.MaxActive < 0 || c.Budgets.MaxInvocations < 0 || c.Budgets.MaxRepairs < 0 || c.Budgets.MaxEstimatedCostUSDMicros < 0 {
+		return fmt.Errorf("budget limits must be non-negative")
+	}
 	seen := make(map[string]bool, len(c.Verification.Checks))
 	for i, check := range c.Verification.Checks {
 		if strings.TrimSpace(check.Name) == "" {
