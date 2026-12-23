@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/url"
 	"strings"
@@ -59,9 +60,14 @@ func (s *Server) scheduleDrive(reqCtx context.Context, eng *pipeline.Engine, run
 		defer func() {
 			if rec := recover(); rec != nil {
 				log.Printf("shuttle: drive panic run %s: %v", runID, rec)
+				if err := eng.FailRun(runID, fmt.Sprintf("pipeline driver panic: %v", rec)); err != nil {
+					log.Printf("shuttle: record driver panic for run %s: %v", runID, err)
+				}
 			}
 		}()
-		_ = eng.RunUntilBlockOrDone(context.Background(), runID)
+		if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+			log.Printf("shuttle: drive run %s failed: %v", runID, err)
+		}
 	}()
 	return nil
 }

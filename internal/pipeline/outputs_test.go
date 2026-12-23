@@ -76,15 +76,18 @@ func TestIsStrictOutputTemplate(t *testing.T) {
 }
 
 func TestShuttleStageEnv(t *testing.T) {
-	env := shuttleStageEnv("/tmp/run", "implement")
+	env := shuttleStageEnv("/tmp/run", "implement", "shuttle/issue-42")
 	if env["SHUTTLE_RUN_DIR"] != "/tmp/run" {
 		t.Fatalf("SHUTTLE_RUN_DIR = %q, want /tmp/run", env["SHUTTLE_RUN_DIR"])
 	}
 	if env["SHUTTLE_STAGE_ID"] != "implement" {
 		t.Fatalf("SHUTTLE_STAGE_ID = %q, want implement", env["SHUTTLE_STAGE_ID"])
 	}
-	if len(env) != 2 {
-		t.Fatalf("env has %d keys, want 2", len(env))
+	if env["SHUTTLE_BRANCH"] != "shuttle/issue-42" {
+		t.Fatalf("SHUTTLE_BRANCH = %q, want shuttle/issue-42", env["SHUTTLE_BRANCH"])
+	}
+	if len(env) != 3 {
+		t.Fatalf("env has %d keys, want 3", len(env))
 	}
 }
 

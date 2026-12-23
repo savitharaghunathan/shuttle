@@ -57,6 +57,26 @@ func TestVerifyRemoteBranchInconclusiveOnRemoteListError(t *testing.T) {
 	}
 }
 
+func TestVerifyCandidateCheckoutRequiresCleanExactRemoteCandidate(t *testing.T) {
+	localDir := setupRepoWithOrigin(t, "shuttle/issue-42")
+	sha, found, err := remoteBranchCommit(localDir, "shuttle/issue-42")
+	if err != nil || !found {
+		t.Fatalf("remoteBranchCommit() = (%q, %v, %v)", sha, found, err)
+	}
+	if err := verifyCandidateCheckout(localDir, "shuttle/issue-42", sha); err != nil {
+		t.Fatalf("verifyCandidateCheckout() = %v", err)
+	}
+	if err := verifyCandidateCheckout(localDir, "shuttle/issue-42", "stale-candidate"); err == nil {
+		t.Fatal("verifyCandidateCheckout() accepted stale candidate")
+	}
+	if err := os.WriteFile(filepath.Join(localDir, "dirty.txt"), []byte("uncommitted"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyCandidateCheckout(localDir, "shuttle/issue-42", sha); err == nil {
+		t.Fatal("verifyCandidateCheckout() accepted dirty worktree")
+	}
+}
+
 func setupRepoWithOrigin(t *testing.T, branchToPush string) string {
 	t.Helper()
 

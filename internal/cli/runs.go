@@ -36,10 +36,8 @@ func newResumeCommand(out io.Writer) *cobra.Command {
 				return err
 			}
 			app.engine.Progress = out
-			if err := app.engine.ResumeRun(cmd.Context(), runID); err != nil {
-				return err
-			}
-			return printRun(out, app.store, runID, printRunOpts{hints: true})
+			driveErr := app.engine.ResumeRun(cmd.Context(), runID)
+			return printExecutionResult(out, app.store, runID, printRunOpts{hints: true}, driveErr)
 		},
 	}
 }
@@ -70,14 +68,14 @@ func newRetryCommand(out, errOut io.Writer) *cobra.Command {
 			}
 			app.engine.Progress = out
 			res, err := app.engine.RetryRun(cmd.Context(), runID, pipeline.RetryParams{Agent: agent, Model: model, Force: force})
-			if err != nil {
+			if err != nil && res.RunID == "" {
 				return err
 			}
 			for _, wmsg := range res.Warnings {
 				fmt.Fprintf(errOut, "warning: %s\n", wmsg)
 			}
 			fmt.Fprintf(out, "retry: %s (parent %s)\n", res.RunID, shortID(runID))
-			return printRun(out, app.store, res.RunID, printRunOpts{hints: true})
+			return printExecutionResult(out, app.store, res.RunID, printRunOpts{hints: true}, err)
 		},
 	}
 	cmd.Flags().StringVar(&agent, "agent", "", "override agent for the new run")

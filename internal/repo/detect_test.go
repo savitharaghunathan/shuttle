@@ -10,7 +10,7 @@ import (
 func TestDetectTestCommand(t *testing.T) {
 	dir := t.TempDir()
 
-	if got := DetectTestCommand(dir); !reflect.DeepEqual(got, []string{"true"}) {
+	if got := DetectTestCommand(dir); len(got) != 0 {
 		t.Fatalf("empty dir: got %v", got)
 	}
 

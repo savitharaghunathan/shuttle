@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/savitharaghunathan/shuttle/internal/issue"
 	"github.com/savitharaghunathan/shuttle/internal/store"
 )
 
@@ -44,12 +45,16 @@ func (e *Engine) validateTemplate(runID string, pl *Pipeline, stages []store.Sta
 		shortRunID(runID), missingInTemplate, extraInTemplate, shortRunID(runID))
 }
 
-func (e *Engine) validateWorkers(runID string, stages []store.StageRun) error {
+func (e *Engine) validateWorkers(runID string, stages []store.StageRun, remote bool) error {
+	reg := e.registryForRun(remote)
 	for _, sr := range stages {
 		if builtinWorkers[sr.Worker] || sr.Worker == "" {
 			continue
 		}
-		if _, ok := e.Registry.Get(sr.Worker); !ok {
+		if reg == nil {
+			return fmt.Errorf("worker registry is not configured for run %s", shortRunID(runID))
+		}
+		if _, ok := reg.Get(sr.Worker); !ok {
 			return fmt.Errorf(
 				"worker %q is no longer configured for run %s\nadd it back to shuttle.yaml workers:, or retry with a different agent:\n  shuttle retry %s --agent <name>",
 				sr.Worker, shortRunID(runID), shortRunID(runID))
@@ -163,13 +168,45 @@ func (e *Engine) ResumePrepare(ctx context.Context, runID string) error {
 	if err := e.validateTemplate(runID, pl, stages); err != nil {
 		return err
 	}
-	if err := e.validateWorkers(runID, stages); err != nil {
+	if err := e.validateWorkers(runID, stages, run.Remote); err != nil {
 		return err
 	}
 
 	byID := make(map[string]store.StageRun, len(stages))
 	for _, sr := range stages {
 		byID[sr.StageID] = sr
+	}
+
+	candidateDrifted := false
+	if run.CandidateSHA != "" {
+		branch, err := issue.ResolveBranch(run.IssueRef, run.ID, run.ParentRunID, func(id string) (string, string, string, error) {
+			parent, err := e.Store.GetRun(id)
+			if err != nil {
+				return "", "", "", err
+			}
+			return parent.IssueRef, parent.ID, parent.ParentRunID, nil
+		})
+		if err != nil {
+			return fmt.Errorf("resolve candidate branch on resume: %w", err)
+		}
+		remoteSHA, found, err := getRemoteBranchCommit(run.CWD, branch)
+		if err != nil {
+			return fmt.Errorf("check candidate branch on resume: %w", err)
+		}
+		if !found || remoteSHA != run.CandidateSHA {
+			candidateDrifted = true
+		} else if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+			candidateDrifted = true
+		}
+		if candidateDrifted {
+			run.CandidateSHA = ""
+			run.CheckedSHA = ""
+			run.ApprovedSHA = ""
+			run.DeliveredSHA = ""
+			if err := e.Store.UpdateRunCommits(runID, run); err != nil {
+				return fmt.Errorf("invalidate stale candidate evidence: %w", err)
+			}
+		}
 	}
 
 	// resume point: earliest stage (template order) in failed/cancelled/rejected,
@@ -194,6 +231,15 @@ func (e *Engine) ResumePrepare(ctx context.Context, runID string) error {
 	}
 	if resumeIdx == -1 {
 		return fmt.Errorf("run %s has no stage to resume", shortRunID(runID))
+	}
+	if candidateDrifted {
+		resumeIdx = 0
+		for i, stage := range pl.Stages {
+			if stage.ID == "implement" {
+				resumeIdx = i
+				break
+			}
+		}
 	}
 
 	// stages to reset: resume point + all downstream (template order)
@@ -283,13 +329,17 @@ func (e *Engine) RetryPrepare(ctx context.Context, runID string, p RetryParams) 
 	if err := e.validateTemplate(runID, pl, stages); err != nil {
 		return RetryResult{}, err
 	}
-	if err := e.validateWorkers(runID, stages); err != nil {
+	if err := e.validateWorkers(runID, stages, parent.Remote); err != nil {
 		return RetryResult{}, err
 	}
 
 	// explicit worker validation for overridden/resolved agent
 	if agent != "" && !builtinWorkers[agent] {
-		if _, ok := e.Registry.Get(agent); !ok {
+		reg := e.registryForRun(parent.Remote)
+		if reg == nil {
+			return RetryResult{}, fmt.Errorf("worker registry is not configured for retry")
+		}
+		if _, ok := reg.Get(agent); !ok {
 			return RetryResult{}, fmt.Errorf("worker %q not configured; retry with --agent <name>", agent)
 		}
 	}
@@ -304,6 +354,7 @@ func (e *Engine) RetryPrepare(ctx context.Context, runID string, p RetryParams) 
 		IssueRef:    parent.IssueRef,
 		ParentRunID: parent.ID,
 		Remote:      parent.Remote,
+		BaseSHA:     parent.BaseSHA,
 	})
 	if err != nil {
 		return RetryResult{}, err

@@ -2,9 +2,13 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/savitharaghunathan/shuttle/internal/store"
 )
 
 func TestWorkersUsesDefaultsWithoutConfigFile(t *testing.T) {
@@ -113,6 +117,25 @@ func TestTailLines(t *testing.T) {
 	}
 	if got := tailLines("", 3); got != "" {
 		t.Fatalf("tailLines(\"\", 3) = %q, want empty", got)
+	}
+}
+
+func TestPrintExecutionResultReportsFailureAfterSummary(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "shuttle.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.CreateRun(store.Run{ID: "failed-run", TemplateID: "test", Status: store.RunStatusFailed}); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err = printExecutionResult(&out, db, "failed-run", printRunOpts{}, errors.New("driver error"))
+	if err == nil || !strings.Contains(err.Error(), "failed-run failed") {
+		t.Fatalf("error=%v, want failed run", err)
+	}
+	if !strings.Contains(out.String(), "status: failed") {
+		t.Fatalf("summary not printed before error: %q", out.String())
 	}
 }
 

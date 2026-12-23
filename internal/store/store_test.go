@@ -51,6 +51,43 @@ func TestCreateAndGetRun(t *testing.T) {
 	}
 }
 
+func TestRunCommitStatePersists(t *testing.T) {
+	s := openTempStore(t)
+	run := store.Run{ID: "run-sha", TemplateID: "template", Status: store.RunStatusRunning, CWD: "/repo", RunDir: "/run"}
+	if err := s.CreateRun(run); err != nil {
+		t.Fatal(err)
+	}
+	run.BaseSHA = "base"
+	run.CandidateSHA = "candidate"
+	run.CheckedSHA = "candidate"
+	run.ApprovedSHA = "candidate"
+	run.DeliveredSHA = "candidate"
+	if err := s.UpdateRunCommits(run.ID, run); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.BaseSHA != "base" || got.CandidateSHA != "candidate" || got.CheckedSHA != "candidate" || got.ApprovedSHA != "candidate" || got.DeliveredSHA != "candidate" {
+		t.Fatalf("commit state = %+v", got)
+	}
+}
+
+func TestCreateRunAndStageRunsIsAtomic(t *testing.T) {
+	s := openTempStore(t)
+	err := s.CreateRunAndStageRuns(store.Run{ID: "atomic", TemplateID: "t", Status: store.RunStatusRunning}, []store.StageRun{
+		{ID: "one", RunID: "atomic", StageID: "same"},
+		{ID: "two", RunID: "atomic", StageID: "same"},
+	})
+	if err == nil {
+		t.Fatal("CreateRunAndStageRuns() succeeded with duplicate stage IDs")
+	}
+	if _, err := s.GetRun("atomic"); err == nil {
+		t.Fatal("run was persisted despite stage creation failure")
+	}
+}
+
 func TestStageRunsInsertUpdateAndListWaitingApproval(t *testing.T) {
 	s := openTempStore(t)
 	createRun(t, s, "run-1")

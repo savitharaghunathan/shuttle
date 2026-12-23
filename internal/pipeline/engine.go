@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -32,12 +33,14 @@ type StartParams struct {
 	IssueRef    string
 	ParentRunID string
 	Remote      bool
+	BaseSHA     string
 }
 
 type Engine struct {
-	Store    *store.Store
-	Registry *worker.Registry
-	Cfg      *config.Config
+	Store          *store.Store
+	Registry       *worker.Registry
+	RemoteRegistry *worker.Registry
+	Cfg            *config.Config
 
 	// TemplateLoader resolves a template ID to its Pipeline definition.
 	// Set by the CLI layer to templates.Get to avoid import cycles.
@@ -63,6 +66,17 @@ type runOptions struct {
 	Remote bool
 }
 
+func verifiedDeliverySHA(summary string) (string, bool) {
+	const prefix = "verified-head: "
+	for _, line := range strings.Split(summary, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			sha := strings.TrimSpace(strings.TrimPrefix(line, prefix))
+			return sha, sha != ""
+		}
+	}
+	return "", false
+}
+
 func NewEngine(s *store.Store, reg *worker.Registry, cfg *config.Config) *Engine {
 	return &Engine{
 		Store:        s,
@@ -75,6 +89,22 @@ func NewEngine(s *store.Store, reg *worker.Registry, cfg *config.Config) *Engine
 		cancels:      make(map[string]context.CancelFunc),
 		startWarn:    make(map[string][]string),
 	}
+}
+
+func (e *Engine) SetRemoteRegistry(reg *worker.Registry) {
+	e.mu.Lock()
+	e.RemoteRegistry = reg
+	e.mu.Unlock()
+}
+
+func (e *Engine) registryForRun(remote bool) *worker.Registry {
+	if !remote {
+		return e.Registry
+	}
+	e.mu.Lock()
+	reg := e.RemoteRegistry
+	e.mu.Unlock()
+	return reg
 }
 
 // EnsurePipeline reloads the pipeline definition into memory if a fresh Engine
@@ -157,13 +187,34 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 
 	// Resolve pipeline defaults and the resolved agent before persisting the run.
 	pl := e.applyDefaults(p.Pipeline, p.Agent)
+	if p.Remote {
+		for i, stage := range p.Pipeline.Stages {
+			if stage.Worker == "" {
+				pl.Stages[i].Worker = worker.RemoteAgent
+				continue
+			}
+			if stage.Worker != worker.RemoteAgent && stage.Worker != "shell" && stage.Worker != "exec" && stage.Worker != "intake" && stage.Worker != "manual" {
+				return "", fmt.Errorf("remote mode does not support configured worker %q on stage %s", stage.Worker, stage.ID)
+			}
+		}
+	}
 	if err := rejectNonProductionShip(p.TemplateID, pl); err != nil {
+		return "", err
+	}
+	if err := e.validateStartWorkers(pl, p.Remote); err != nil {
 		return "", err
 	}
 
 	resolvedAgent := p.Agent
 	if resolvedAgent == "" {
 		resolvedAgent = e.Cfg.DefaultWorker
+	}
+	baseSHA := p.BaseSHA
+	if baseSHA == "" && isGitRepo(p.CWD) {
+		baseSHA, err = getHeadCommit(p.CWD)
+		if err != nil {
+			return "", fmt.Errorf("read base commit: %w", err)
+		}
 	}
 
 	// Validate parent run exists (if provided) before creating the new run.
@@ -185,21 +236,6 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 		return pr.IssueRef, pr.ID, pr.ParentRunID, nil
 	}); err == nil {
 		startWarnings = append(startWarnings, gitPreflight(p.CWD, branch)...)
-	}
-
-	if err := e.Store.CreateRun(store.Run{
-		ID:          runID,
-		TemplateID:  p.TemplateID,
-		Status:      store.RunStatusRunning,
-		CWD:         p.CWD,
-		RunDir:      runDir,
-		Agent:       resolvedAgent,
-		Model:       p.Model,
-		IssueRef:    p.IssueRef,
-		ParentRunID: p.ParentRunID,
-		Remote:      p.Remote,
-	}); err != nil {
-		return "", fmt.Errorf("create run: %w", err)
 	}
 
 	var stageRuns []store.StageRun
@@ -232,8 +268,12 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 		})
 	}
 
-	if err := e.Store.CreateStageRuns(stageRuns); err != nil {
-		return "", fmt.Errorf("create stage runs: %w", err)
+	if err := e.Store.CreateRunAndStageRuns(store.Run{
+		ID: runID, TemplateID: p.TemplateID, Status: store.RunStatusRunning,
+		CWD: p.CWD, RunDir: runDir, Agent: resolvedAgent, Model: p.Model,
+		IssueRef: p.IssueRef, ParentRunID: p.ParentRunID, Remote: p.Remote, BaseSHA: baseSHA,
+	}, stageRuns); err != nil {
+		return "", err
 	}
 
 	e.mu.Lock()
@@ -344,6 +384,24 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 
 		// Manual gate: block without executing
 		if sr.Worker == "manual" {
+			if run.CandidateSHA != "" {
+				branch, branchErr := issue.ResolveBranch(run.IssueRef, run.ID, run.ParentRunID, func(id string) (string, string, string, error) {
+					parent, err := e.Store.GetRun(id)
+					if err != nil {
+						return "", "", "", err
+					}
+					return parent.IssueRef, parent.ID, parent.ParentRunID, nil
+				})
+				if branchErr != nil {
+					return e.failStage(runID, sr, "resolve candidate branch: "+branchErr.Error())
+				}
+				if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+					return e.failStage(runID, sr, "candidate changed before approval: "+err.Error())
+				}
+				if run.CheckedSHA != run.CandidateSHA && !skippedTestStage(stages) {
+					return e.failStage(runID, sr, "candidate was not checked at its current commit")
+				}
+			}
 			e.progressf("⏸ stage %s waiting for approval\n", sid)
 			sr.Status = store.StageStatusWaitingApproval
 			if err := e.Store.UpdateStage(sr); err != nil {
@@ -428,6 +486,19 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			}
 			return true, nil
 		}
+		if sid == "test" && run.CandidateSHA != "" {
+			if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+				return e.failStage(runID, sr, "candidate changed before checks: "+err.Error())
+			}
+		}
+		if (sid == "ship" || sid == "open_pr") && run.CandidateSHA != "" {
+			if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+				return e.failStage(runID, sr, "candidate changed before publication: "+err.Error())
+			}
+			if (run.CheckedSHA != run.CandidateSHA && stageByID["test"].Status != store.StageStatusSkipped) || (run.ApprovedSHA != "" && run.ApprovedSHA != run.CandidateSHA) {
+				return e.failStage(runID, sr, "candidate checked or approved SHA does not match publication candidate")
+			}
+		}
 		var renderedPrompt string
 		var renderedCmd []string
 		if stageDef != nil {
@@ -485,8 +556,31 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			}
 			return true, nil
 		}
+		allowUnverified := e.Cfg.Test.AllowUnverified
+		legacyTrue := len(renderedCmd) == 1 && renderedCmd[0] == "true"
+		if sid == "test" && (len(renderedCmd) == 0 || legacyTrue) {
+			msg := "verification skipped: test.command is not configured or is the legacy true placeholder; set a real test.command in shuttle.yaml"
+			if strings.HasSuffix(run.TemplateID, "-headless") && !allowUnverified {
+				return e.failStage(runID, sr, "required verification is not configured; set test.command in shuttle.yaml before a headless run")
+			}
+			if allowUnverified {
+				msg = "verification skipped by test.allow_unverified: true (dry-run configuration)"
+			}
+			sr.Status = store.StageStatusSkipped
+			sr.Summary = &msg
+			if err := e.Store.UpdateStage(sr); err != nil {
+				return false, err
+			}
+			e.progressf("! stage test skipped: configure test.command in shuttle.yaml\n")
+			dispatched++
+			continue
+		}
 
-		w, ok := e.Registry.Get(sr.Worker)
+		reg := e.registryForRun(opts.Remote)
+		if reg == nil {
+			return false, fmt.Errorf("remote worker registry is not configured for run %s", runID)
+		}
+		w, ok := reg.Get(sr.Worker)
 		if !ok {
 			return false, fmt.Errorf("worker %q not registered", sr.Worker)
 		}
@@ -556,14 +650,18 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			ReadOnly: stageDef != nil && stageDef.ReadOnly,
 			Output:   e.Progress,
 			LogPath:  filepath.Join(run.RunDir, "logs", sid+".log"),
-			Env:      shuttleStageEnv(run.RunDir, sid),
+			Env:      shuttleStageEnv(run.RunDir, sid, branch),
 			Branch:   branch,
 			RepoURL:  repoURL,
 		}
 
 		result, execErr := w.Execute(execCtx, req)
+		runCtxErr := runCtx.Err()
 		cancelExec()
 		runCancel()
+		if errors.Is(runCtxErr, context.Canceled) {
+			return true, context.Canceled
+		}
 
 		if execErr != nil || result.Status == worker.StatusFailed {
 			if sr.Attempt <= sr.Retries {
@@ -621,27 +719,43 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			}
 
 			if sid == "implement" && isGitRepo(run.CWD) {
-				found, verifyErr := verifyRemoteBranch(run.CWD, branch)
-				switch {
-				case verifyErr != nil:
-					e.progressf("! could not verify remote branch %s: %v\n", branch, verifyErr)
-				case !found:
-					sr.Status = store.StageStatusFailed
-					msg := fmt.Sprintf("expected branch %s not found on remote origin; agent must push to this branch", branch)
-					sr.Summary = &msg
-					logPath := filepath.Join(run.RunDir, "logs", sid+".log")
-					sr.LogPath = &logPath
-					e.progressf("✗ stage %s failed\n", sid)
-					if err := e.Store.UpdateStage(sr); err != nil {
+				candidate, found, verifyErr := getRemoteBranchCommit(run.CWD, branch)
+				if verifyErr != nil {
+					return e.failStage(runID, sr, fmt.Sprintf("could not verify remote branch %s: %v", branch, verifyErr))
+				}
+				if !found {
+					return e.failStage(runID, sr, fmt.Sprintf("expected branch %s not found on remote origin; agent must push to this branch", branch))
+				}
+				if err := ensureCandidateCheckout(run.CWD, branch, candidate); err != nil {
+					return e.failStage(runID, sr, "candidate checkout is not clean and exact: "+err.Error())
+				}
+				run.CandidateSHA = candidate
+				if err := e.Store.UpdateRunCommits(runID, run); err != nil {
+					return false, err
+				}
+			}
+			localDryRun := len(renderedCmd) == 1 && renderedCmd[0] == "true"
+			requiresVerifiedHead := sid == "open_pr" || (sid == "ship" && (stageDef == nil || (!config.IsNonProductionShipCommand(renderedCmd) && !localDryRun)))
+			if (sid == "ship" || sid == "open_pr") && run.CandidateSHA != "" {
+				if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+					return e.failStage(runID, sr, "candidate changed during publication: "+err.Error())
+				}
+				if verifiedSHA, found := verifiedDeliverySHA(result.Summary); found {
+					if verifiedSHA != run.CandidateSHA {
+						return e.failStage(runID, sr, fmt.Sprintf("pull request head %s does not match candidate %s", verifiedSHA, run.CandidateSHA))
+					}
+					run.DeliveredSHA = verifiedSHA
+					if err := e.Store.UpdateRunCommits(runID, run); err != nil {
 						return false, err
 					}
-					if err := e.skipRemaining(runID); err != nil {
-						return false, err
-					}
-					if err := e.Store.UpdateRunStatus(runID, store.RunStatusFailed); err != nil {
-						return false, err
-					}
-					return true, nil
+				} else if requiresVerifiedHead {
+					return e.failStage(runID, sr, "delivery completed without verified pull request head evidence")
+				}
+			}
+			if sid == "test" && run.CandidateSHA != "" {
+				run.CheckedSHA = run.CandidateSHA
+				if err := e.Store.UpdateRunCommits(runID, run); err != nil {
+					return false, err
 				}
 			}
 
@@ -707,12 +821,83 @@ func (e *Engine) RunUntilBlockOrDone(ctx context.Context, runID string) error {
 	for {
 		done, err := e.Tick(ctx, runID)
 		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				_ = e.Cancel(runID)
+				return err
+			}
+			_ = e.FailRun(runID, err.Error())
 			return err
 		}
 		if done {
 			return nil
 		}
 	}
+}
+
+func (e *Engine) FailRun(runID, reason string) error {
+	stages, err := e.Store.GetStageRuns(runID)
+	if err != nil {
+		return err
+	}
+	for _, sr := range stages {
+		if sr.Status == store.StageStatusRunning || sr.Status == store.StageStatusReady {
+			sr.Status = store.StageStatusFailed
+			sr.Summary = &reason
+			if err := e.Store.UpdateStage(sr); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	if err := e.skipRemaining(runID); err != nil {
+		return err
+	}
+	return e.Store.UpdateRunStatus(runID, store.RunStatusFailed)
+}
+
+func skippedTestStage(stages []store.StageRun) bool {
+	for _, stage := range stages {
+		if stage.StageID == "test" && stage.Status == store.StageStatusSkipped {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) failStage(runID string, sr store.StageRun, reason string) (bool, error) {
+	e.progressf("✗ stage %s failed: %s\n", sr.StageID, reason)
+	sr.Status = store.StageStatusFailed
+	sr.Summary = &reason
+	if err := e.Store.UpdateStage(sr); err != nil {
+		return false, err
+	}
+	if err := e.skipRemaining(runID); err != nil {
+		return false, err
+	}
+	if err := e.Store.UpdateRunStatus(runID, store.RunStatusFailed); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (e *Engine) validateStartWorkers(pl *Pipeline, remote bool) error {
+	for _, stage := range pl.Stages {
+		name := stage.Worker
+		if name == "" || name == "manual" || name == "shell" || name == "intake" {
+			continue
+		}
+		if remote && name != worker.RemoteAgent {
+			return fmt.Errorf("remote mode supports agent worker %q only (stage %s uses %q)", worker.RemoteAgent, stage.ID, name)
+		}
+		reg := e.registryForRun(remote)
+		if reg == nil {
+			return fmt.Errorf("remote worker registry is not configured")
+		}
+		if _, ok := reg.Get(name); !ok {
+			return fmt.Errorf("worker %q is not configured for stage %s", name, stage.ID)
+		}
+	}
+	return nil
 }
 
 func (e *Engine) Approve(runID, stageID, message string) error {
@@ -728,16 +913,56 @@ func (e *Engine) Approve(runID, stageID, message string) error {
 		if sr.Status != store.StageStatusWaitingApproval {
 			return fmt.Errorf("stage %q status is %s, not waiting_approval", stageID, sr.Status)
 		}
+		run, err := e.Store.GetRun(runID)
+		if err != nil {
+			return err
+		}
+		if run.CandidateSHA != "" {
+			branch, err := issue.ResolveBranch(run.IssueRef, run.ID, run.ParentRunID, func(id string) (string, string, string, error) {
+				parent, err := e.Store.GetRun(id)
+				if err != nil {
+					return "", "", "", err
+				}
+				return parent.IssueRef, parent.ID, parent.ParentRunID, nil
+			})
+			if err != nil {
+				return fmt.Errorf("resolve candidate branch: %w", err)
+			}
+			if err := verifyCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+				reason := fmt.Sprintf("cannot approve changed candidate: %v", err)
+				run.CheckedSHA = ""
+				run.ApprovedSHA = ""
+				run.DeliveredSHA = ""
+				if err := e.Store.UpdateRunCommits(runID, run); err != nil {
+					return fmt.Errorf("invalidate stale candidate evidence: %w", err)
+				}
+				sr.Status = store.StageStatusFailed
+				sr.Summary = &reason
+				if err := e.Store.UpdateStage(sr); err != nil {
+					return err
+				}
+				if err := e.skipRemaining(runID); err != nil {
+					return err
+				}
+				if err := e.Store.UpdateRunStatus(runID, store.RunStatusFailed); err != nil {
+					return err
+				}
+				return errors.New(reason)
+			}
+			if run.CheckedSHA != run.CandidateSHA && !skippedTestStage(stages) {
+				return fmt.Errorf("cannot approve candidate %s: checked commit is %s", run.CandidateSHA, run.CheckedSHA)
+			}
+			run.ApprovedSHA = run.CandidateSHA
+			if err := e.Store.UpdateRunCommits(runID, run); err != nil {
+				return err
+			}
+		}
 		sr.Status = store.StageStatusSucceeded
 		sr.Summary = &message
 		if err := e.Store.UpdateStage(sr); err != nil {
 			return err
 		}
 
-		run, err := e.Store.GetRun(runID)
-		if err != nil {
-			return err
-		}
 		approvalDir := filepath.Join(run.RunDir, "approvals")
 		if err := os.MkdirAll(approvalDir, 0o755); err != nil {
 			return fmt.Errorf("create approvals dir: %w", err)

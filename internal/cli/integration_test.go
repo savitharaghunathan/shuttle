@@ -12,9 +12,11 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/savitharaghunathan/shuttle/internal/registry"
 	"github.com/savitharaghunathan/shuttle/internal/repo"
 )
@@ -28,6 +30,7 @@ default_worker: shell
 work_root: .shuttle
 test:
   command: ["true"]
+  allow_unverified: true
 `
 	if err := os.WriteFile("shuttle.yaml", []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
@@ -96,7 +99,7 @@ func TestE2EDryPRFactory(t *testing.T) {
 	for _, want := range []string{
 		"stage: intake\tstatus: succeeded",
 		"stage: implement\tstatus: succeeded",
-		"stage: test\tstatus: succeeded",
+		"stage: test\tstatus: skipped",
 		"stage: approve_pr\tstatus: waiting_approval",
 		"stage: open_pr\tstatus: pending",
 	} {
@@ -368,6 +371,7 @@ default_worker: chatty
 work_root: .shuttle
 test:
   command: ["true"]
+  allow_unverified: true
 open_pr:
   command: ["true"]
 workers:
@@ -458,6 +462,7 @@ func TestE2EDrySDLCHeadless(t *testing.T) {
 func TestE2EHeadlessSwapsSDLCTemplate(t *testing.T) {
 	dir := t.TempDir()
 	chdir(t, dir)
+	initGitRepoWithOriginURL(t, dir, filepath.Join(t.TempDir(), "origin.git"))
 
 	cfg := `
 default_worker: stub
@@ -470,10 +475,11 @@ ship:
 workers:
   stub:
     bin: /bin/sh
-    args: ["-c", "mkdir -p \"$SHUTTLE_RUN_DIR/artifacts/$SHUTTLE_STAGE_ID\" && printf '%s summary\n' \"$SHUTTLE_STAGE_ID\" > \"$SHUTTLE_RUN_DIR/artifacts/$SHUTTLE_STAGE_ID/summary\" && cat \"$SHUTTLE_RUN_DIR/artifacts/$SHUTTLE_STAGE_ID/summary\""]
+    args: ["-c", "mkdir -p \"$SHUTTLE_RUN_DIR/artifacts/$SHUTTLE_STAGE_ID\" && printf '%s summary\n' \"$SHUTTLE_STAGE_ID\" > \"$SHUTTLE_RUN_DIR/artifacts/$SHUTTLE_STAGE_ID/summary\" && if [ \"$SHUTTLE_STAGE_ID\" = implement ]; then git checkout -B \"$SHUTTLE_BRANCH\" && git config user.name test && git config user.email test@example.com && git commit --allow-empty -m implementation && git push origin \"$SHUTTLE_BRANCH\"; fi && cat \"$SHUTTLE_RUN_DIR/artifacts/$SHUTTLE_STAGE_ID/summary\""]
 `
 	writeFile(t, "shuttle.yaml", cfg)
-	specPath := filepath.Join(dir, "spec.md")
+	commitGitFiles(t, dir, "shuttle.yaml")
+	specPath := filepath.Join(t.TempDir(), "spec.md")
 	writeFile(t, specPath, "embedded sdlc headless swap\n")
 
 	var out, errOut bytes.Buffer
@@ -513,6 +519,7 @@ readonly_worker: quiet
 work_root: .shuttle
 test:
   command: ["true"]
+  allow_unverified: true
 ship:
   command: ["true"]
 workers:
@@ -527,8 +534,8 @@ workers:
 	var out, errOut bytes.Buffer
 	runCmd := NewRootCommand(&out, &errOut)
 	runCmd.SetArgs([]string{"run", "-t", "sdlc-headless", "--spec", specPath})
-	if err := runCmd.Execute(); err != nil {
-		t.Fatal(err)
+	if err := runCmd.Execute(); err == nil || !strings.Contains(err.Error(), "failed at stage plan") {
+		t.Fatalf("run error=%v, want failed plan execution", err)
 	}
 
 	runOutput := out.String()
@@ -561,6 +568,7 @@ default_worker: stub
 work_root: .shuttle
 test:
   command: ["true"]
+  allow_unverified: true
 open_pr:
   command: ["true"]
 workers:
@@ -597,6 +605,7 @@ default_worker: quiet
 work_root: .shuttle
 test:
   command: ["true"]
+  allow_unverified: true
 open_pr:
   command: ["true"]
 workers:
@@ -633,10 +642,11 @@ func TestE2ESDLCShipOpensPR(t *testing.T) {
 	registerImportedRepo(t, dir, "acme", "widget")
 	chdir(t, t.TempDir())
 
-	ghLog := filepath.Join(dir, "gh.log")
-	fakeBin := filepath.Join(dir, "fake-bin")
+	toolsDir := t.TempDir()
+	ghLog := filepath.Join(toolsDir, "gh.log")
+	fakeBin := filepath.Join(toolsDir, "fake-bin")
 	writeFakeGH(t, fakeBin, ghLog)
-	wrapper := writeShuttleWrapper(t, dir)
+	wrapper := writeShuttleWrapper(t, toolsDir)
 
 	t.Setenv("GH_LOG", ghLog)
 	t.Setenv("REAL_SHUTTLE_BIN", realShuttle)
@@ -648,6 +658,7 @@ ship:
   command: ["{{.ShuttleBin}}", "pr", "open", "--branch", "{{.Branch}}", "--issue", "{{.IssueRef}}"]
 `)
 	writeFile(t, filepath.Join(dir, "shuttle.yaml"), cfg)
+	commitGitFiles(t, dir, "shuttle.yaml")
 
 	var out, errOut bytes.Buffer
 	runCmd := NewRootCommand(&out, &errOut)
@@ -683,8 +694,9 @@ func TestE2ESDLCIssueSmoke(t *testing.T) {
 	registerImportedRepo(t, dir, "acme", "widget")
 	chdir(t, t.TempDir())
 
-	ghLog := filepath.Join(dir, "gh.log")
-	fakeBin := filepath.Join(dir, "fake-bin")
+	toolsDir := t.TempDir()
+	ghLog := filepath.Join(toolsDir, "gh.log")
+	fakeBin := filepath.Join(toolsDir, "fake-bin")
 	writeFakeGH(t, fakeBin, ghLog)
 	t.Setenv("GH_LOG", ghLog)
 	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -694,6 +706,7 @@ ship:
   command: ["true"]
 `)
 	writeFile(t, filepath.Join(dir, "shuttle.yaml"), cfg)
+	commitGitFiles(t, dir, "shuttle.yaml")
 
 	var out, errOut bytes.Buffer
 	runCmd := NewRootCommand(&out, &errOut)
@@ -739,12 +752,13 @@ func TestE2EAutoImportRunWithFlag(t *testing.T) {
 	cloneCalls := 0
 	autoImportCloneFn = func(_ context.Context, cloneURL, dest string) error {
 		cloneCalls++
-		initGitRepoWithOriginURL(t, dest, cloneURL)
+		initGitRepoWithOriginURL(t, dest, filepath.Join(t.TempDir(), "origin.git"))
 		cfg := sdlcStubConfig(`
 ship:
   command: ["true"]
 `)
 		writeFile(t, filepath.Join(dest, "shuttle.yaml"), cfg)
+		commitGitFiles(t, dest, "shuttle.yaml")
 		return nil
 	}
 
@@ -811,6 +825,7 @@ default_worker: cursor
 work_root: .shuttle
 test:
   command: ["true"]
+  allow_unverified: true
 open_pr:
   command: ["true"]
 workers:
@@ -855,7 +870,7 @@ workers:
 		"→ stage implement (stubagent) starting...",
 		"stage: intake\tstatus: succeeded",
 		"stage: implement\tstatus: succeeded",
-		"stage: test\tstatus: succeeded",
+		"stage: test\tstatus: skipped",
 		"stage: open_pr\tstatus: succeeded",
 	} {
 		if !strings.Contains(runOutput, want) {
@@ -870,10 +885,10 @@ func TestE2EOpenPRIdempotentAndRetryReusesSpecBranch(t *testing.T) {
 
 	dir := t.TempDir()
 	chdir(t, dir)
-	initGitRepoWithOriginURL(t, dir, "https://github.com/acme/widget.git")
+	initGitRepoWithOriginURL(t, dir, filepath.Join(t.TempDir(), "origin.git"))
 
-	ghLog := filepath.Join(dir, "gh.log")
-	fakeBin := filepath.Join(dir, "fake-bin")
+	ghLog := filepath.Join(t.TempDir(), "gh.log")
+	fakeBin := filepath.Join(t.TempDir(), "fake-bin")
 	if err := os.MkdirAll(fakeBin, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -888,6 +903,10 @@ if [ "$1" = "pr" ] && [ "$2" = "create" ]; then
   echo "unexpected gh pr create" >&2
   exit 99
 fi
+if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
+  echo "{\"headRefOid\":\"$(git rev-parse HEAD)\"}"
+  exit 0
+fi
 echo "unexpected gh invocation: $*" >&2
 exit 98
 `
@@ -895,7 +914,7 @@ exit 98
 		t.Fatal(err)
 	}
 
-	wrapper := filepath.Join(dir, "shuttle-wrapper.sh")
+	wrapper := filepath.Join(t.TempDir(), "shuttle-wrapper.sh")
 	wrapperBody := "#!/bin/sh\nexec \"$REAL_SHUTTLE_BIN\" \"$@\"\n"
 	if err := os.WriteFile(wrapper, []byte(wrapperBody), 0o755); err != nil {
 		t.Fatal(err)
@@ -911,15 +930,18 @@ default_worker: stub
 work_root: .shuttle
 test:
   command: ["/bin/sh", "-c", "printf 'tests passed\n'"]
+open_pr:
+  command: ["{{.ShuttleBin}}", "pr", "open", "--branch", "{{.Branch}}", "--issue", "acme/widget#42"]
 workers:
   stub:
     bin: /bin/sh
-    args: ["-c", "printf 'stub implement'"]
+    args: ["-c", "git checkout -B \"$SHUTTLE_BRANCH\" && git config user.name test && git config user.email test@example.com && git commit --allow-empty -m implementation && git push origin \"$SHUTTLE_BRANCH\" && printf 'stub implement'"]
 `
 	if err := os.WriteFile("shuttle.yaml", []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	specPath := filepath.Join(dir, "spec.md")
+	commitGitFiles(t, dir, "shuttle.yaml")
+	specPath := filepath.Join(t.TempDir(), "spec.md")
 	if err := os.WriteFile(specPath, []byte("integration idempotent open_pr\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -969,8 +991,11 @@ workers:
 		if strings.Contains(line, "pr create") {
 			t.Fatalf("unexpected create call in gh log line %q", line)
 		}
-		if !strings.Contains(line, "pr list") {
+		if !strings.Contains(line, "pr list") && !strings.Contains(line, "pr view") {
 			t.Fatalf("unexpected gh log line %q", line)
+		}
+		if strings.Contains(line, "pr view") {
+			continue
 		}
 		branch := flagValue(t, line, "--head")
 		if wantBranch == "" {
@@ -1074,7 +1099,7 @@ test:
 workers:
   stub:
     bin: /bin/sh
-    args: ["-c", "mkdir -p \"$SHUTTLE_RUN_DIR/artifacts/$SHUTTLE_STAGE_ID\" && printf '%s summary\n' \"$SHUTTLE_STAGE_ID\" > \"$SHUTTLE_RUN_DIR/artifacts/$SHUTTLE_STAGE_ID/summary\" && cat \"$SHUTTLE_RUN_DIR/artifacts/$SHUTTLE_STAGE_ID/summary\""]
+    args: ["-c", "mkdir -p \"$SHUTTLE_RUN_DIR/artifacts/$SHUTTLE_STAGE_ID\" && printf '%s summary\n' \"$SHUTTLE_STAGE_ID\" > \"$SHUTTLE_RUN_DIR/artifacts/$SHUTTLE_STAGE_ID/summary\" && if [ \"$SHUTTLE_STAGE_ID\" = implement ]; then git checkout -B \"$SHUTTLE_BRANCH\" && git config user.name test && git config user.email test@example.com && git commit --allow-empty -m implementation && git push origin \"$SHUTTLE_BRANCH\"; fi && cat \"$SHUTTLE_RUN_DIR/artifacts/$SHUTTLE_STAGE_ID/summary\""]
 ` + extra
 }
 
@@ -1121,6 +1146,10 @@ if [ "$1" = "pr" ] && [ "$2" = "create" ]; then
   echo 'https://github.com/acme/widget/pull/42'
   exit 0
 fi
+if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
+  echo "{\"headRefOid\":\"$(git rev-parse HEAD)\"}"
+  exit 0
+fi
 echo "unexpected gh invocation: $*" >&2
 exit 98
 `
@@ -1160,5 +1189,43 @@ func initGitRepoWithOriginURL(t *testing.T, dir, originURL string) {
 	}
 	if _, err := repository.CreateRemote(&config.RemoteConfig{Name: "origin", URLs: []string{originURL}}); err != nil {
 		t.Fatalf("CreateRemote: %v", err)
+	}
+	if filepath.IsAbs(originURL) {
+		if _, err := gogit.PlainInit(originURL, true); err != nil && !strings.Contains(err.Error(), "already exists") {
+			t.Fatalf("init bare origin: %v", err)
+		}
+	}
+	wt, err := repository.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("seed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.Add("README.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.Commit("seed", &gogit.CommitOptions{Author: &object.Signature{Name: "test", Email: "test@example.com", When: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func commitGitFiles(t *testing.T, dir string, paths ...string) {
+	t.Helper()
+	repository, err := gogit.PlainOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := repository.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		if _, err := wt.Add(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := wt.Commit("test configuration", &gogit.CommitOptions{Author: &object.Signature{Name: "test", Email: "test@example.com", When: time.Now()}}); err != nil {
+		t.Fatal(err)
 	}
 }

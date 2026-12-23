@@ -18,7 +18,8 @@ type WorkerPreset struct {
 
 // StageConfig holds a stage-level command override.
 type StageConfig struct {
-	Command []string `yaml:"command,omitempty"`
+	Command         []string `yaml:"command,omitempty"`
+	AllowUnverified bool     `yaml:"allow_unverified,omitempty"`
 }
 
 // Config is the top-level shuttle.yaml configuration.
@@ -100,9 +101,6 @@ func applyDefaults(raw *fileConfig) *Config {
 	if cfg.DefaultTimeout == 0 {
 		cfg.DefaultTimeout = 30 * time.Minute
 	}
-	if len(cfg.Test.Command) == 0 {
-		cfg.Test.Command = []string{"go", "test", "./..."}
-	}
 	if len(cfg.OpenPR.Command) == 0 {
 		cfg.OpenPR.Command = []string{
 			"{{.ShuttleBin}}", "pr", "open",
@@ -138,7 +136,7 @@ var nonProductionShipCommands = [][]string{
 }
 
 // IsNonProductionShipCommand reports whether the provided command matches
-// known non-production (echo) ship command stubs used in defaults/scaffold.
+// known non-production (echo) ship command stubs used in defaults/scaffolds.
 func IsNonProductionShipCommand(cmd []string) bool {
 	for _, stub := range nonProductionShipCommands {
 		if slices.Equal(cmd, stub) {

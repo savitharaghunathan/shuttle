@@ -20,7 +20,7 @@ func isReadyEligible(status string) bool {
 
 func depsSucceeded(stage Stage, status map[string]string) bool {
 	for _, dep := range stage.DependsOn {
-		if status[dep] != "succeeded" {
+		if status[dep] != "succeeded" && status[dep] != "skipped" {
 			return false
 		}
 	}

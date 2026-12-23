@@ -15,7 +15,7 @@ func DetectTestCommand(repoPath string) []string {
 	case fileExists(filepath.Join(repoPath, "pyproject.toml")):
 		return []string{"python", "-m", "pytest"}
 	default:
-		return []string{"true"}
+		return nil
 	}
 }
 

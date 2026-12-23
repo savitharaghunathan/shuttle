@@ -10,6 +10,10 @@ import (
 	"testing"
 	"time"
 
+	gogit "github.com/go-git/go-git/v5"
+	gitconfig "github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/savitharaghunathan/shuttle/internal/config"
 	"github.com/savitharaghunathan/shuttle/internal/store"
 	"github.com/savitharaghunathan/shuttle/internal/worker"
@@ -52,6 +56,370 @@ func stageMap(t *testing.T, eng *Engine, runID string) map[string]store.StageRun
 		m[sr.StageID] = sr
 	}
 	return m
+}
+
+func TestStartRunRejectsMissingWorkerBeforePersistingRun(t *testing.T) {
+	eng, dir := newTestEngine(t, nil)
+	_, err := eng.StartRun(context.Background(), StartParams{
+		TemplateID: "missing-worker",
+		Pipeline:   &Pipeline{ID: "missing-worker", Stages: []Stage{{ID: "implement", Worker: "not-configured"}}},
+		CWD:        dir,
+	})
+	if err == nil || !strings.Contains(err.Error(), `worker "not-configured" is not configured`) {
+		t.Fatalf("StartRun() error = %v, want missing worker error", err)
+	}
+	runs, err := eng.Store.ListRuns(store.ListRunsOpts{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("persisted %d runs after rejected start", len(runs))
+	}
+}
+
+func TestStartRunRejectsUnreadableGitBaseCommit(t *testing.T) {
+	eng, dir := newTestEngine(t, nil)
+	origIsGitRepo, origGetHeadCommit := isGitRepo, getHeadCommit
+	isGitRepo = func(string) bool { return true }
+	getHeadCommit = func(string) (string, error) { return "", fmt.Errorf("head unavailable") }
+	t.Cleanup(func() { isGitRepo, getHeadCommit = origIsGitRepo, origGetHeadCommit })
+	_, err := eng.StartRun(context.Background(), StartParams{TemplateID: "t", Pipeline: &Pipeline{ID: "t", Stages: []Stage{{ID: "build", Worker: "fake"}}}, CWD: dir})
+	if err == nil || !strings.Contains(err.Error(), "read base commit") {
+		t.Fatalf("StartRun() error=%v", err)
+	}
+	runs, err := eng.Store.ListRuns(store.ListRunsOpts{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("persisted %d runs without base SHA", len(runs))
+	}
+}
+
+func TestFailRunPersistsDriverCause(t *testing.T) {
+	eng, dir := newTestEngine(t, nil)
+	runID, err := eng.StartRun(context.Background(), StartParams{
+		TemplateID: "driver-failure",
+		Pipeline:   &Pipeline{ID: "driver-failure", Stages: []Stage{{ID: "work", Worker: "fake"}}},
+		CWD:        dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.FailRun(runID, "driver exploded"); err != nil {
+		t.Fatal(err)
+	}
+	run, err := eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != store.RunStatusFailed {
+		t.Fatalf("run status=%q want failed", run.Status)
+	}
+	stage := stageMap(t, eng, runID)["work"]
+	if stage.Status != store.StageStatusFailed || stage.Summary == nil || *stage.Summary != "driver exploded" {
+		t.Fatalf("failed stage = %+v", stage)
+	}
+}
+
+func TestUnconfiguredTestIsSkippedForGatedRunAndFailsHeadlessRun(t *testing.T) {
+	for _, tc := range []struct {
+		template string
+		want     store.StageStatus
+	}{
+		{template: "pr-factory", want: store.StageStatusSkipped},
+		{template: "pr-factory-headless", want: store.StageStatusFailed},
+	} {
+		t.Run(tc.template, func(t *testing.T) {
+			eng, dir := newTestEngine(t, nil)
+			eng.Cfg.Test.Command = nil
+			pl := &Pipeline{ID: tc.template, Stages: []Stage{{ID: "test", Worker: "shell"}}}
+			runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: tc.template, Pipeline: pl, CWD: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+				t.Fatal(err)
+			}
+			run, err := eng.Store.GetRun(runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stage := stageMap(t, eng, runID)["test"]
+			if stage.Status != tc.want {
+				t.Fatalf("test status=%q want %q", stage.Status, tc.want)
+			}
+			if stage.Summary == nil || !strings.Contains(*stage.Summary, "test.command") {
+				t.Fatalf("test summary=%v", stage.Summary)
+			}
+			if tc.want == store.StageStatusFailed && run.Status != store.RunStatusFailed {
+				t.Fatalf("run status=%q want failed", run.Status)
+			}
+		})
+	}
+}
+
+func TestWorkerRegistrySelectedPerRun(t *testing.T) {
+	eng, dir := newTestEngine(t, nil)
+	eng.Cfg.DefaultWorker = worker.RemoteAgent
+	eng.Cfg.Ate.Endpoint = "localhost:8443"
+	eng.Cfg.Ate.Atespace = "shuttle"
+	eng.Cfg.Ate.ActorTemplate = "claude"
+	eng.Cfg.Ate.TaskURL = "http://localhost:8000"
+	local := worker.NewRegistry(nil)
+	local.Register(worker.RemoteAgent, workertest.NewFakeWorker(map[string]worker.Result{"agent": {Status: worker.StatusSucceeded, Summary: "local"}, "review": {Status: worker.StatusSucceeded, Summary: "local"}}))
+	remote := worker.NewRegistry(nil)
+	remote.Register(worker.RemoteAgent, workertest.NewFakeWorker(map[string]worker.Result{"agent": {Status: worker.StatusSucceeded, Summary: "remote"}, "review": {Status: worker.StatusSucceeded, Summary: "remote"}}))
+	eng.Registry = local
+	eng.SetRemoteRegistry(remote)
+	origOriginRemoteURL := originRemoteURL
+	originRemoteURL = func(string) (string, error) { return "https://github.com/acme/demo.git", nil }
+	t.Cleanup(func() { originRemoteURL = origOriginRemoteURL })
+	pl := &Pipeline{ID: "route-test", Stages: []Stage{{ID: "agent"}, {ID: "review", ReadOnly: true, DependsOn: []string{"agent"}}}}
+
+	for _, tc := range []struct {
+		remote bool
+		want   string
+	}{{false, "local"}, {true, "remote"}, {false, "local"}} {
+		runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: "route-test", Pipeline: pl, CWD: dir, Remote: tc.remote})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+			t.Fatal(err)
+		}
+		stages := stageMap(t, eng, runID)
+		for _, id := range []string{"agent", "review"} {
+			stage := stages[id]
+			if stage.Summary == nil || *stage.Summary != tc.want {
+				got := "<nil>"
+				if stage.Summary != nil {
+					got = *stage.Summary
+				}
+				t.Fatalf("remote=%v stage=%s summary=%q want %q", tc.remote, id, got, tc.want)
+			}
+		}
+	}
+}
+
+type routingWorker struct {
+	label   string
+	entered chan<- string
+	release <-chan struct{}
+}
+
+func (w routingWorker) Name() string { return w.label }
+func (w routingWorker) Execute(ctx context.Context, _ worker.Request) (worker.Result, error) {
+	w.entered <- w.label
+	select {
+	case <-w.release:
+		return worker.Result{Status: worker.StatusSucceeded, Summary: w.label}, nil
+	case <-ctx.Done():
+		return worker.Result{Status: worker.StatusFailed}, ctx.Err()
+	}
+}
+
+func TestConcurrentLocalAndRemoteRunsUseTheirOwnRegistries(t *testing.T) {
+	eng, dir := newTestEngine(t, nil)
+	eng.Cfg.DefaultWorker = worker.RemoteAgent
+	eng.Cfg.Ate.Endpoint, eng.Cfg.Ate.Atespace, eng.Cfg.Ate.ActorTemplate, eng.Cfg.Ate.TaskURL = "localhost:8443", "shuttle", "claude", "http://localhost:8000"
+	entered := make(chan string, 2)
+	release := make(chan struct{})
+	local, remote := worker.NewRegistry(nil), worker.NewRegistry(nil)
+	local.Register(worker.RemoteAgent, routingWorker{label: "local", entered: entered, release: release})
+	remote.Register(worker.RemoteAgent, routingWorker{label: "remote", entered: entered, release: release})
+	eng.Registry = local
+	eng.SetRemoteRegistry(remote)
+	origOriginRemoteURL := originRemoteURL
+	originRemoteURL = func(string) (string, error) { return "https://github.com/acme/demo.git", nil }
+	t.Cleanup(func() { originRemoteURL = origOriginRemoteURL })
+	pl := &Pipeline{ID: "concurrent-route", Stages: []Stage{{ID: "agent", ReadOnly: true}}}
+	localID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir, Remote: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 2)
+	go func() { done <- eng.RunUntilBlockOrDone(context.Background(), localID) }()
+	go func() { done <- eng.RunUntilBlockOrDone(context.Background(), remoteID) }()
+	seen := map[string]bool{}
+	for range 2 {
+		seen[<-entered] = true
+	}
+	close(release)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !seen["local"] || !seen["remote"] {
+		t.Fatalf("worker routing = %v", seen)
+	}
+}
+
+func TestCustomDeliveryWorkerDoesNotClaimDeliveredSHA(t *testing.T) {
+	dir := setupRepoWithOrigin(t, "shuttle/issue-42")
+	eng, _ := newTestEngine(t, map[string]worker.Result{
+		"implement": {Status: worker.StatusSucceeded, Summary: "implemented"},
+		"test":      {Status: worker.StatusSucceeded, Summary: "tests passed"},
+		"ship":      {Status: worker.StatusSucceeded, Summary: "delivered"},
+	})
+	eng.Cfg.Test.Command = []string{"echo", "check"}
+	pl := &Pipeline{ID: "candidate", Stages: []Stage{
+		{ID: "implement", Worker: "fake"},
+		{ID: "test", Worker: "fake", DependsOn: []string{"implement"}},
+		{ID: "approve_pr", Worker: "manual", DependsOn: []string{"test"}},
+		{ID: "ship", Worker: "fake", DependsOn: []string{"approve_pr"}},
+	}}
+	runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir, IssueRef: "acme/widget#42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	run, err := eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.CandidateSHA == "" || run.CheckedSHA != run.CandidateSHA {
+		t.Fatalf("before approval candidate=%q checked=%q", run.CandidateSHA, run.CheckedSHA)
+	}
+	if err := eng.Approve(runID, "approve_pr", "approved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	run, err = eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != store.RunStatusFailed || run.ApprovedSHA != run.CandidateSHA || run.DeliveredSHA != "" {
+		t.Fatalf("status=%q candidate=%q checked=%q approved=%q delivered=%q", run.Status, run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA)
+	}
+}
+
+func TestVerifiedDeliveryEvidenceMustMatchCandidate(t *testing.T) {
+	if got, ok := verifiedDeliverySHA("pr: https://example.test/pull/1\nverified-head: abc123\n"); !ok || got != "abc123" {
+		t.Fatalf("verifiedDeliverySHA() = %q, %v", got, ok)
+	}
+	if got, ok := verifiedDeliverySHA("custom ship succeeded"); ok || got != "" {
+		t.Fatalf("custom delivery unexpectedly provided evidence: %q, %v", got, ok)
+	}
+}
+
+func TestSkippedCheckIsNotRecordedAsCheckedCandidate(t *testing.T) {
+	dir := setupRepoWithOrigin(t, "shuttle/issue-42")
+	eng, _ := newTestEngine(t, map[string]worker.Result{
+		"implement": {Status: worker.StatusSucceeded, Summary: "implemented"},
+		"ship":      {Status: worker.StatusSucceeded, Summary: "delivered"},
+	})
+	eng.Cfg.Test.Command = nil
+	pl := &Pipeline{ID: "pr-factory", Stages: []Stage{
+		{ID: "implement", Worker: "fake"},
+		{ID: "test", Worker: "shell", DependsOn: []string{"implement"}},
+		{ID: "approve_pr", Worker: "manual", DependsOn: []string{"test"}},
+		{ID: "ship", Worker: "fake", DependsOn: []string{"approve_pr"}},
+	}}
+	runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir, IssueRef: "acme/widget#42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	run, err := eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != store.RunStatusBlocked || run.CheckedSHA != "" {
+		t.Fatalf("status=%q checked=%q", run.Status, run.CheckedSHA)
+	}
+	if stageMap(t, eng, runID)["test"].Status != store.StageStatusSkipped {
+		t.Fatal("test stage was not visibly skipped")
+	}
+	if err := eng.Approve(runID, "approve_pr", "explicitly accepted skipped check"); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	run, err = eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != store.RunStatusFailed || run.CheckedSHA != "" || run.ApprovedSHA != run.CandidateSHA || run.DeliveredSHA != "" {
+		t.Fatalf("status=%q candidate=%q checked=%q approved=%q delivered=%q", run.Status, run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA)
+	}
+}
+
+func TestApprovalRejectsBranchMovedWhileBlocked(t *testing.T) {
+	dir := setupRepoWithOrigin(t, "shuttle/issue-42")
+	eng, _ := newTestEngine(t, map[string]worker.Result{
+		"implement": {Status: worker.StatusSucceeded, Summary: "implemented"},
+		"test":      {Status: worker.StatusSucceeded, Summary: "tests passed"},
+	})
+	eng.Cfg.Test.Command = []string{"echo", "check"}
+	pl := &Pipeline{ID: "pr-factory", Stages: []Stage{
+		{ID: "implement", Worker: "fake"},
+		{ID: "test", Worker: "fake", DependsOn: []string{"implement"}},
+		{ID: "approve_pr", Worker: "manual", DependsOn: []string{"test"}},
+	}}
+	runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir, IssueRef: "acme/widget#42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	run, err := eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	advanceRemoteBranch(t, dir, "shuttle/issue-42")
+	if err := eng.Approve(runID, "approve_pr", "approve"); err == nil || !strings.Contains(err.Error(), "candidate branch shuttle/issue-42 moved") {
+		t.Fatalf("Approve() error=%v, want moved branch error", err)
+	}
+	run, err = eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != store.RunStatusFailed || run.CheckedSHA != "" || run.ApprovedSHA != "" || run.CandidateSHA == "" {
+		t.Fatalf("status=%q candidate=%q checked=%q approved=%q", run.Status, run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA)
+	}
+}
+
+func advanceRemoteBranch(t *testing.T, dir, branch string) {
+	t.Helper()
+	repository, err := gogit.PlainOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := repository.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wt.Checkout(&gogit.CheckoutOptions{Branch: plumbing.NewBranchReferenceName(branch)}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "advanced.txt")
+	if err := os.WriteFile(path, []byte("moved"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.Add("advanced.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.Commit("move branch", &gogit.CommitOptions{Author: &object.Signature{Name: "test", Email: "test@example.com", When: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	ref := plumbing.NewBranchReferenceName(branch)
+	if err := repository.Push(&gogit.PushOptions{RemoteName: "origin", RefSpecs: []gitconfig.RefSpec{gitconfig.RefSpec(ref.String() + ":" + ref.String())}}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Step 1 + 2: linear pipeline with three stages, all succeed via FakeWorker.
@@ -1001,13 +1369,16 @@ func TestImplementFailsWhenExpectedRemoteBranchMissing(t *testing.T) {
 	eng.Progress = &progress
 
 	origIsGitRepo := isGitRepo
-	origVerifyRemoteBranch := verifyRemoteBranch
+	origGetRemoteBranchCommit := getRemoteBranchCommit
+	origGetHeadCommit := getHeadCommit
 	t.Cleanup(func() {
 		isGitRepo = origIsGitRepo
-		verifyRemoteBranch = origVerifyRemoteBranch
+		getRemoteBranchCommit = origGetRemoteBranchCommit
+		getHeadCommit = origGetHeadCommit
 	})
 	isGitRepo = func(string) bool { return true }
-	verifyRemoteBranch = func(string, string) (bool, error) { return false, nil }
+	getHeadCommit = func(string) (string, error) { return "base", nil }
+	getRemoteBranchCommit = func(string, string) (string, bool, error) { return "", false, nil }
 
 	p := &Pipeline{ID: "impl-only", Stages: []Stage{{ID: "implement"}}}
 	ctx := context.Background()
@@ -1054,14 +1425,17 @@ func TestImplementSucceedsWithWarningWhenRemoteBranchCheckErrors(t *testing.T) {
 	eng.Progress = &progress
 
 	origIsGitRepo := isGitRepo
-	origVerifyRemoteBranch := verifyRemoteBranch
+	origGetRemoteBranchCommit := getRemoteBranchCommit
+	origGetHeadCommit := getHeadCommit
 	t.Cleanup(func() {
 		isGitRepo = origIsGitRepo
-		verifyRemoteBranch = origVerifyRemoteBranch
+		getRemoteBranchCommit = origGetRemoteBranchCommit
+		getHeadCommit = origGetHeadCommit
 	})
 	isGitRepo = func(string) bool { return true }
-	verifyRemoteBranch = func(string, string) (bool, error) {
-		return false, fmt.Errorf("auth required")
+	getHeadCommit = func(string) (string, error) { return "base", nil }
+	getRemoteBranchCommit = func(string, string) (string, bool, error) {
+		return "", false, fmt.Errorf("auth required")
 	}
 
 	p := &Pipeline{ID: "impl-only", Stages: []Stage{{ID: "implement"}}}
@@ -1083,17 +1457,17 @@ func TestImplementSucceedsWithWarningWhenRemoteBranchCheckErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Status != store.RunStatusSucceeded {
-		t.Fatalf("run status=%q want succeeded", run.Status)
+	if run.Status != store.RunStatusFailed {
+		t.Fatalf("run status=%q want failed on inconclusive remote candidate", run.Status)
 	}
 	sm := stageMap(t, eng, runID)
-	if sm["implement"].Status != store.StageStatusSucceeded {
-		t.Fatalf("implement status=%q want succeeded", sm["implement"].Status)
+	if sm["implement"].Status != store.StageStatusFailed {
+		t.Fatalf("implement status=%q want failed", sm["implement"].Status)
 	}
 
 	out := progress.String()
 	if !strings.Contains(out, "could not verify remote branch shuttle/issue-42: auth required") {
-		t.Fatalf("progress output missing advisory warning, got %q", out)
+		t.Fatalf("progress output missing actionable verification error, got %q", out)
 	}
 }
 
@@ -1104,13 +1478,19 @@ func TestImplementSucceedsWhenExpectedRemoteBranchPresent(t *testing.T) {
 	eng.Cfg.Concurrency = 1
 
 	origIsGitRepo := isGitRepo
-	origVerifyRemoteBranch := verifyRemoteBranch
+	origGetRemoteBranchCommit := getRemoteBranchCommit
+	origEnsureCandidateCheckout := ensureCandidateCheckout
+	origGetHeadCommit := getHeadCommit
 	t.Cleanup(func() {
 		isGitRepo = origIsGitRepo
-		verifyRemoteBranch = origVerifyRemoteBranch
+		getRemoteBranchCommit = origGetRemoteBranchCommit
+		ensureCandidateCheckout = origEnsureCandidateCheckout
+		getHeadCommit = origGetHeadCommit
 	})
 	isGitRepo = func(string) bool { return true }
-	verifyRemoteBranch = func(string, string) (bool, error) { return true, nil }
+	getHeadCommit = func(string) (string, error) { return "base", nil }
+	getRemoteBranchCommit = func(string, string) (string, bool, error) { return "candidate", true, nil }
+	ensureCandidateCheckout = func(string, string, string) error { return nil }
 
 	p := &Pipeline{ID: "impl-only", Stages: []Stage{{ID: "implement"}}}
 	ctx := context.Background()
@@ -1148,11 +1528,14 @@ func TestImplementFinalizeFailSkipsBranchCompliance(t *testing.T) {
 
 	origIsGitRepo := isGitRepo
 	origVerifyRemoteBranch := verifyRemoteBranch
+	origGetHeadCommit := getHeadCommit
 	t.Cleanup(func() {
 		isGitRepo = origIsGitRepo
 		verifyRemoteBranch = origVerifyRemoteBranch
+		getHeadCommit = origGetHeadCommit
 	})
 	isGitRepo = func(string) bool { return true }
+	getHeadCommit = func(string) (string, error) { return "base", nil }
 	verifyRemoteBranch = func(string, string) (bool, error) {
 		t.Fatal("VerifyRemoteBranch should not run after finalize failure")
 		return false, nil

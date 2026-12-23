@@ -401,6 +401,17 @@ func TestRetryEndpointWarnings(t *testing.T) {
 	if err := exec.Command("git", "init", dir).Run(); err != nil {
 		t.Skipf("git init failed: %v", err)
 	}
+	// A run records the base commit before starting, so make this fixture a
+	// usable repository and leave the follow-up change dirty for the warning.
+	basePath := filepath.Join(dir, "base.txt")
+	if err := os.WriteFile(basePath, []byte("base"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"-C", dir, "add", "base.txt"}, {"-C", dir, "-c", "user.name=Shuttle Test", "-c", "user.email=shuttle-test@example.invalid", "commit", "-m", "base"}} {
+		if output, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, output)
+		}
+	}
 	// create an uncommitted file
 	if err := os.WriteFile(filepath.Join(dir, "dirty.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)

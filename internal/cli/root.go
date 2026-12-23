@@ -131,10 +131,8 @@ func newRunCommand(out, errOut io.Writer) *cobra.Command {
 			}
 			fmt.Fprintln(out)
 			app.engine.Progress = out
-			if err := app.engine.RunUntilBlockOrDone(cmd.Context(), runID); err != nil {
-				return err
-			}
-			return printRun(out, app.store, runID, printRunOpts{hints: true})
+			driveErr := app.engine.RunUntilBlockOrDone(cmd.Context(), runID)
+			return printExecutionResult(out, app.store, runID, printRunOpts{hints: true}, driveErr)
 		},
 	}
 	cmd.Flags().StringVarP(&templateID, "template", "t", "", "template id (pr-factory, pr-factory-headless, sdlc, sdlc-headless)")
@@ -282,10 +280,8 @@ func newApproveCommand(out io.Writer) *cobra.Command {
 			}
 			fmt.Fprintf(out, "approved: %s %s\n\n", runID, stageID)
 			app.engine.Progress = out
-			if err := app.engine.RunUntilBlockOrDone(cmd.Context(), runID); err != nil {
-				return err
-			}
-			return printRun(out, app.store, runID, printRunOpts{hints: true})
+			driveErr := app.engine.RunUntilBlockOrDone(cmd.Context(), runID)
+			return printExecutionResult(out, app.store, runID, printRunOpts{hints: true}, driveErr)
 		},
 	}
 	cmd.Flags().StringVarP(&message, "message", "m", "approved", "approval message")
@@ -455,7 +451,7 @@ func (a *appContext) enableRemote(ctx context.Context, cwd string) error {
 		return err
 	}
 	a.ateClient = client
-	a.engine.Registry = reg
+	a.engine.SetRemoteRegistry(reg)
 	return nil
 }
 
@@ -659,6 +655,32 @@ func printRun(out io.Writer, s *store.Store, runID string, opts printRunOpts) er
 	return nil
 }
 
+func printExecutionResult(out io.Writer, s *store.Store, runID string, opts printRunOpts, driveErr error) error {
+	if err := printRun(out, s, runID, opts); err != nil {
+		return err
+	}
+	run, err := s.GetRun(runID)
+	if err != nil {
+		return err
+	}
+	switch run.Status {
+	case store.RunStatusFailed:
+		stages, err := s.GetStageRuns(runID)
+		if err != nil {
+			return err
+		}
+		for _, stage := range stages {
+			if stage.Status == store.StageStatusFailed && stage.Summary != nil && strings.TrimSpace(*stage.Summary) != "" {
+				return fmt.Errorf("run %s failed at stage %s: %s", runID, stage.StageID, strings.TrimSpace(*stage.Summary))
+			}
+		}
+		return fmt.Errorf("run %s failed; inspect shuttle status/logs for the recorded cause", runID)
+	case store.RunStatusCancelled:
+		return fmt.Errorf("run %s was cancelled", runID)
+	}
+	return driveErr
+}
+
 func printRunMetadata(out io.Writer, s *store.Store, run store.Run) {
 	if mode := outputsMode(run.TemplateID); mode != "" {
 		fmt.Fprintf(out, "outputs: %s\n", mode)
@@ -762,6 +784,11 @@ func writeRunDetailJSON(out io.Writer, s *store.Store, run store.Run, stages []s
 		Model        string      `json:"model"`
 		IssueRef     string      `json:"issue_ref,omitempty"`
 		Branch       string      `json:"branch,omitempty"`
+		BaseSHA      string      `json:"base_sha,omitempty"`
+		CandidateSHA string      `json:"candidate_sha,omitempty"`
+		CheckedSHA   string      `json:"checked_sha,omitempty"`
+		ApprovedSHA  string      `json:"approved_sha,omitempty"`
+		DeliveredSHA string      `json:"delivered_sha,omitempty"`
 		OutputsMode  string      `json:"outputs_mode,omitempty"`
 		CWD          string      `json:"cwd"`
 		RunDir       string      `json:"run_dir"`
@@ -785,6 +812,11 @@ func writeRunDetailJSON(out io.Writer, s *store.Store, run store.Run, stages []s
 		Model:        run.Model,
 		IssueRef:     run.IssueRef,
 		Branch:       runBranch(s, run),
+		BaseSHA:      run.BaseSHA,
+		CandidateSHA: run.CandidateSHA,
+		CheckedSHA:   run.CheckedSHA,
+		ApprovedSHA:  run.ApprovedSHA,
+		DeliveredSHA: run.DeliveredSHA,
 		OutputsMode:  outputsMode(run.TemplateID),
 		CWD:          run.CWD,
 		RunDir:       run.RunDir,

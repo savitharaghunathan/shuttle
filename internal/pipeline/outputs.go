@@ -101,9 +101,10 @@ func OutputsMode(templateID string, pl *Pipeline) string {
 	return "bridge"
 }
 
-func shuttleStageEnv(runDir, stageID string) map[string]string {
+func shuttleStageEnv(runDir, stageID, branch string) map[string]string {
 	return map[string]string{
 		"SHUTTLE_RUN_DIR":  runDir,
 		"SHUTTLE_STAGE_ID": stageID,
+		"SHUTTLE_BRANCH":   branch,
 	}
 }
