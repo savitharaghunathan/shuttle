@@ -412,6 +412,7 @@ func (e *Engine) RetryPrepare(ctx context.Context, runID string, p RetryParams) 
 		}
 	}
 
+	localRetryBranch := ""
 	if (parent.DeliveryMode == "branch" || parent.DeliveryMode == "patch") && parent.CandidateSHA != "" {
 		branch, err := issue.ResolveBranch(parent.IssueRef, parent.ID, parent.ParentRunID, func(id string) (string, string, string, error) {
 			ancestor, err := e.Store.GetRun(id)
@@ -429,6 +430,7 @@ func (e *Engine) RetryPrepare(ctx context.Context, runID string, p RetryParams) 
 		if _, err := runGitWorktreeCommand(ctx, parent.CWD, "checkout", "--detach", parent.CandidateSHA); err != nil {
 			return RetryResult{}, fmt.Errorf("detach parent worktree before local retry: %w", err)
 		}
+		localRetryBranch = branch
 	}
 
 	newID, err := e.StartRun(ctx, StartParams{
@@ -446,6 +448,14 @@ func (e *Engine) RetryPrepare(ctx context.Context, runID string, p RetryParams) 
 		WorkspaceSHA: parent.CandidateSHA,
 	})
 	if err != nil {
+		if localRetryBranch != "" {
+			if _, restoreErr := runGitWorktreeCommand(context.Background(), parent.CWD, "checkout", localRetryBranch); restoreErr != nil {
+				return RetryResult{}, fmt.Errorf("%w; also failed to restore parent branch %s: %v", err, localRetryBranch, restoreErr)
+			}
+			if verifyErr := verifyLocalCandidate(parent.CWD, localRetryBranch, parent.CandidateSHA); verifyErr != nil {
+				return RetryResult{}, fmt.Errorf("%w; restored parent branch %s but candidate verification failed: %v", err, localRetryBranch, verifyErr)
+			}
+		}
 		return RetryResult{}, err
 	}
 	warnings := e.StartWarnings(newID)

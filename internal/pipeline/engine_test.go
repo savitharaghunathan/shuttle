@@ -592,6 +592,49 @@ func TestLocalDeliveryFailedCheckDoesNotPublishAndRetryKeepsMode(t *testing.T) {
 	}
 }
 
+func TestLocalRetryRestoresParentBranchWhenChildCreationFails(t *testing.T) {
+	repoPath, _ := initWorktreeTestRepo(t)
+	eng, _ := newTestEngine(t, nil)
+	eng.Registry.Register("local-commit", localCommitWorker{t: t})
+	eng.Cfg.Test.Command = []string{"sh", "-c", "exit 1"}
+	pl := &Pipeline{ID: "local-retry-rollback", Stages: []Stage{
+		{ID: "implement", Worker: "local-commit"},
+		{ID: "test", Worker: "shell", DependsOn: []string{"implement"}},
+		{ID: "open_pr", Worker: "shell", DependsOn: []string{"test"}},
+	}}
+	eng.TemplateLoader = func(string) (*Pipeline, error) { return pl, nil }
+	runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: repoPath, IssueRef: "acme/widget#43", SpecContent: "local retry rollback spec", DeliveryMode: "branch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parent.CandidateSHA == "" {
+		t.Fatal("failed parent did not capture its local candidate")
+	}
+
+	eng.Cfg.Test.Command = []string{"true"}
+	eng.Worktrees = newWorktreeManager(func(context.Context, string, ...string) ([]byte, error) {
+		return nil, fmt.Errorf("injected child worktree creation failure")
+	})
+	if _, err := eng.RetryPrepare(context.Background(), runID, RetryParams{}); err == nil || !strings.Contains(err.Error(), "injected child worktree creation failure") {
+		t.Fatalf("RetryPrepare error = %v, want injected worktree creation failure", err)
+	}
+	if err := verifyLocalCandidate(parent.CWD, "shuttle/issue-43", parent.CandidateSHA); err != nil {
+		t.Fatalf("failed retry did not restore parent candidate branch: %v", err)
+	}
+
+	eng.Worktrees = nil
+	if _, err := eng.RetryRun(context.Background(), runID, RetryParams{}); err != nil {
+		t.Fatalf("retry after rollback failed: %v", err)
+	}
+}
+
 func TestCancelledLocalDeliveryDoesNotPublish(t *testing.T) {
 	repoPath, _ := initWorktreeTestRepo(t)
 	eng, _ := newTestEngine(t, nil)
