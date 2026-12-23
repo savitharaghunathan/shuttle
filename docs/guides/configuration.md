@@ -53,6 +53,8 @@ workers:
 
 `review_repair` is opt-in and applies to the `sdlc` and `sdlc-headless` templates. The review worker receives the task, pinned candidate diff, verification evidence, and prior cycle summaries, and must return a version 1 JSON verdict. Invalid results, repeated findings, incomplete diffs, and exhausted repairs block at the review stage for a human decision. A passing review does not bypass the existing `approve_ship` gate.
 
+Issue descriptions and spec files are untrusted prompt content. Shuttle bounds them to 1 MiB, but text filtering cannot reliably prevent prompt injection. Review the task before running it, and use `local_sandbox: true` when a supported sandbox is available; otherwise `allow_unrestricted: true` explicitly permits workers to run with the invoking user's privileges.
+
 `--agent` and `--model` on `shuttle run` override the default worker for standard agent stages and are passed into preset arg templates (`{{.Prompt}}`, `{{.Model}}`). SDLC read-only stages (`plan`, `design`, `review`) use `readonly_worker` (falls back to `default_worker` when unset) and ignore `--agent`; `implement` uses `--agent`. `--yolo` is stripped from readonly stage argv. If `--model` is unset, empty template args are dropped so the CLI is not passed blank flags.
 
 Delivery defaults to pull request mode (`delivery_mode: pr`). Set `delivery_mode: branch` to retain the verified local branch, or `delivery_mode: patch` to export an applicable binary patch and metadata under `shuttle artifacts <run-id>`. Override the repo default for one run with `shuttle run --delivery branch|patch|pr`. Local modes do not push or invoke GitHub; the final publish stage is handled by Shuttle after checks and any approval gate.

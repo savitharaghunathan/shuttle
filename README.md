@@ -42,4 +42,4 @@ Shuttle records named verification checks and their results against pinned commi
 
 ## Trust boundary
 
-Workers execute with the invoking user's privileges. Agent presets invoke local CLIs (`claude`, `cursor-agent`, etc.). Review pipeline YAML and `shuttle.yaml` before running.
+Workers execute with the invoking user's privileges. Agent presets invoke local CLIs (`claude`, `cursor-agent`, etc.). Issue descriptions and spec files are untrusted prompt content; Shuttle bounds their size but cannot reliably neutralize prompt injection. Review pipeline YAML and `shuttle.yaml` before running, and enable `local_sandbox` where a supported sandbox is available.
