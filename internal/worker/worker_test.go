@@ -26,6 +26,9 @@ func TestShellExecuteRunsDirectArgv(t *testing.T) {
 	if res.Status != worker.StatusSucceeded {
 		t.Fatalf("Status = %q, want %q", res.Status, worker.StatusSucceeded)
 	}
+	if res.ExitCode == nil || *res.ExitCode != 0 {
+		t.Fatalf("ExitCode = %v, want 0", res.ExitCode)
+	}
 	if !strings.Contains(res.Summary, "ok") {
 		t.Fatalf("Summary = %q, want it to contain ok", res.Summary)
 	}
@@ -43,6 +46,9 @@ func TestShellExecuteReportsCommandFailure(t *testing.T) {
 	}
 	if res.Status != worker.StatusFailed {
 		t.Fatalf("Status = %q, want %q", res.Status, worker.StatusFailed)
+	}
+	if res.ExitCode == nil || *res.ExitCode != 7 {
+		t.Fatalf("ExitCode = %v, want 7", res.ExitCode)
 	}
 	if !strings.Contains(res.Summary, "nope") {
 		t.Fatalf("Summary = %q, want command output", res.Summary)

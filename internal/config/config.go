@@ -184,7 +184,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("verification.checks[%d].name is required", i)
 		}
 		for _, r := range check.Name {
-			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+			if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.", r) {
 				return fmt.Errorf("verification check name %q may contain only letters, digits, dot, underscore, and hyphen", check.Name)
 			}
 		}

@@ -39,9 +39,10 @@ type Request struct {
 }
 
 type Result struct {
-	Status  Status
-	Summary string
-	Outputs map[string]string
+	Status   Status
+	Summary  string
+	Outputs  map[string]string
+	ExitCode *int
 }
 
 type Worker interface {

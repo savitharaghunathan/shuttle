@@ -3,6 +3,7 @@ package worker
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -108,10 +109,17 @@ func runArgv(ctx context.Context, req Request, argv []string) (Result, error) {
 		Summary: buf.String(),
 	}
 	if err == nil {
+		code := 0
+		result.ExitCode = &code
 		return result, nil
 	}
 
 	result.Status = StatusFailed
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		code := exitErr.ExitCode()
+		result.ExitCode = &code
+	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return result, ctxErr
 	}

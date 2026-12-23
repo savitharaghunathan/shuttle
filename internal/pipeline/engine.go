@@ -157,6 +157,11 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 	if err := e.validateLocalWorkerPolicy(); err != nil {
 		return "", err
 	}
+	if e.Cfg != nil {
+		if err := e.Cfg.Validate(); err != nil {
+			return "", fmt.Errorf("validate config: %w", err)
+		}
+	}
 	deliveryMode := p.DeliveryMode
 	if deliveryMode == "" && e.Cfg != nil {
 		deliveryMode = e.Cfg.DeliveryMode
@@ -640,8 +645,12 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 		}
 		allowUnverified := e.Cfg.Test.AllowUnverified
 		legacyTrue := len(renderedCmd) == 1 && renderedCmd[0] == "true"
-		if sid == "test" && (len(renderedCmd) == 0 || legacyTrue) {
+		namedChecksConfigured := len(e.Cfg.Verification.Checks) > 0
+		if sid == "test" && !namedChecksConfigured && (len(renderedCmd) == 0 || legacyTrue) {
 			msg := "verification skipped: test.command is not configured or is the legacy true placeholder; set a real test.command in shuttle.yaml"
+			if err := e.Store.SaveVerificationResult(store.VerificationResult{RunID: runID, CheckName: "test", Phase: "candidate", SHA: run.CandidateSHA, Command: renderedCmd, Outcome: "skipped", Classification: "skipped", LogPath: filepath.Join(run.RunDir, "logs", "test.log"), Detail: msg}); err != nil {
+				return false, err
+			}
 			if strings.HasSuffix(run.TemplateID, "-headless") && !allowUnverified {
 				return e.failStage(runID, sr, "required verification is not configured; set test.command in shuttle.yaml before a headless run")
 			}
@@ -743,7 +752,9 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 
 		var result worker.Result
 		var execErr error
-		if localDelivery {
+		if sid == "test" && (namedChecksConfigured || len(renderedCmd) > 0) {
+			result, execErr = e.runVerificationStage(execCtx, run, branch, renderedCmd, rctx, stageDef != nil && stageDef.Network)
+		} else if localDelivery {
 			result.Summary, execErr = deliverLocal(execCtx, run, branch)
 			if execErr == nil {
 				result.Status = worker.StatusSucceeded

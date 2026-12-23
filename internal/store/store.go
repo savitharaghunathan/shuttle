@@ -78,34 +78,34 @@ type StageRun struct {
 }
 
 type VerificationResult struct {
-	RunID          string
-	CheckName      string
-	Phase          string
-	SHA            string
-	Command        []string
-	Outcome        string
-	Classification string
-	DurationMS     int64
-	ExitCode       *int
-	LogPath        string
-	Detail         string
+	RunID          string   `json:"run_id"`
+	CheckName      string   `json:"check_name"`
+	Phase          string   `json:"phase"`
+	SHA            string   `json:"sha"`
+	Command        []string `json:"command"`
+	Outcome        string   `json:"outcome"`
+	Classification string   `json:"classification,omitempty"`
+	DurationMS     int64    `json:"duration_ms"`
+	ExitCode       *int     `json:"exit_code,omitempty"`
+	LogPath        string   `json:"log_path"`
+	Detail         string   `json:"detail,omitempty"`
 }
 
 type VerificationDiff struct {
-	RunID              string
-	BaseSHA            string
-	CandidateSHA       string
-	Available          bool
-	Detail             string
-	ChangedPaths       []string
-	TestPaths          []string
-	ProtectedPaths     []string
-	ChangedFiles       int
-	ChangedLines       int
-	MaxChangedFiles    int
-	MaxDiffLines       int
-	ProtectedViolation bool
-	LimitsExceeded     bool
+	RunID              string   `json:"run_id"`
+	BaseSHA            string   `json:"base_sha"`
+	CandidateSHA       string   `json:"candidate_sha"`
+	Available          bool     `json:"available"`
+	Detail             string   `json:"detail,omitempty"`
+	ChangedPaths       []string `json:"changed_paths"`
+	TestPaths          []string `json:"test_paths"`
+	ProtectedPaths     []string `json:"protected_paths"`
+	ChangedFiles       int      `json:"changed_files"`
+	ChangedLines       int      `json:"changed_lines"`
+	MaxChangedFiles    int      `json:"max_changed_files,omitempty"`
+	MaxDiffLines       int      `json:"max_diff_lines,omitempty"`
+	ProtectedViolation bool     `json:"protected_violation"`
+	LimitsExceeded     bool     `json:"limits_exceeded"`
 }
 
 type ListRunsOpts struct {
