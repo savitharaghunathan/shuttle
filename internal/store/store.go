@@ -40,18 +40,23 @@ type Store struct {
 }
 
 type Run struct {
-	ID          string
-	TemplateID  string
-	Status      RunStatus
-	CWD         string
-	RunDir      string
-	Agent       string
-	Model       string
-	IssueRef    string
-	ParentRunID string
-	Remote      bool
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	ID           string
+	TemplateID   string
+	Status       RunStatus
+	CWD          string
+	RunDir       string
+	Agent        string
+	Model        string
+	IssueRef     string
+	ParentRunID  string
+	Remote       bool
+	BaseSHA      string
+	CandidateSHA string
+	CheckedSHA   string
+	ApprovedSHA  string
+	DeliveredSHA string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 type StageRun struct {
@@ -121,6 +126,12 @@ func migrateRuns(db *sql.DB) error {
 	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 		return fmt.Errorf("add column remote: %w", err)
 	}
+	for _, col := range []string{"base_sha", "candidate_sha", "checked_sha", "approved_sha", "delivered_sha"} {
+		_, err := db.Exec(fmt.Sprintf("ALTER TABLE runs ADD COLUMN %s TEXT NOT NULL DEFAULT ''", col))
+		if err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return fmt.Errorf("add column %s: %w", col, err)
+		}
+	}
 	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_runs_created_at ON runs(created_at DESC)`)
 	if err != nil {
 		return fmt.Errorf("create runs index: %w", err)
@@ -150,8 +161,8 @@ func (s *Store) CreateRun(run Run) error {
 		remote = 1
 	}
 	_, err := s.db.Exec(`
-INSERT INTO runs (id, template_id, status, cwd, run_dir, agent, model, issue_ref, parent_run_id, remote, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+INSERT INTO runs (id, template_id, status, cwd, run_dir, agent, model, issue_ref, parent_run_id, remote, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.ID,
 		run.TemplateID,
 		string(run.Status),
@@ -162,6 +173,11 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.IssueRef,
 		run.ParentRunID,
 		remote,
+		run.BaseSHA,
+		run.CandidateSHA,
+		run.CheckedSHA,
+		run.ApprovedSHA,
+		run.DeliveredSHA,
 		formatTime(run.CreatedAt),
 		formatTime(run.UpdatedAt),
 	)
@@ -173,7 +189,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 
 func (s *Store) GetRun(id string) (Run, error) {
 	row := s.db.QueryRow(`
-SELECT id, template_id, status, cwd, run_dir, agent, model, issue_ref, parent_run_id, remote, created_at, updated_at
+SELECT id, template_id, status, cwd, run_dir, agent, model, issue_ref, parent_run_id, remote, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at
 FROM runs
 WHERE id = ?`, id)
 
@@ -280,7 +296,7 @@ func (s *Store) ListRuns(opts ListRunsOpts) ([]Run, error) {
 		where = append(where, "created_at >= ?")
 		args = append(args, formatTime(opts.Since))
 	}
-	q := `SELECT id, template_id, status, cwd, run_dir, agent, model, issue_ref, parent_run_id, remote, created_at, updated_at FROM runs`
+	q := `SELECT id, template_id, status, cwd, run_dir, agent, model, issue_ref, parent_run_id, remote, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at FROM runs`
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -374,6 +390,15 @@ WHERE id = ?`, string(status), formatTime(time.Now().UTC()), id)
 	return nil
 }
 
+func (s *Store) UpdateRunCommits(id string, run Run) error {
+	_, err := s.db.Exec(`UPDATE runs SET base_sha = ?, candidate_sha = ?, checked_sha = ?, approved_sha = ?, delivered_sha = ?, updated_at = ? WHERE id = ?`,
+		run.BaseSHA, run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA, formatTime(time.Now().UTC()), id)
+	if err != nil {
+		return fmt.Errorf("update run %s commit state: %w", id, err)
+	}
+	return nil
+}
+
 func (s *Store) UpdateStage(stage StageRun) error {
 	_, err := s.db.Exec(`
 UPDATE stage_runs
@@ -458,6 +483,11 @@ func scanRun(row interface {
 		&run.IssueRef,
 		&run.ParentRunID,
 		&remote,
+		&run.BaseSHA,
+		&run.CandidateSHA,
+		&run.CheckedSHA,
+		&run.ApprovedSHA,
+		&run.DeliveredSHA,
 		&createdAt,
 		&updatedAt,
 	); err != nil {
@@ -538,6 +568,11 @@ CREATE TABLE IF NOT EXISTS runs (
   run_dir TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
+  ,base_sha TEXT NOT NULL DEFAULT ''
+  ,candidate_sha TEXT NOT NULL DEFAULT ''
+  ,checked_sha TEXT NOT NULL DEFAULT ''
+  ,approved_sha TEXT NOT NULL DEFAULT ''
+  ,delivered_sha TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS stage_runs (
   id TEXT PRIMARY KEY,

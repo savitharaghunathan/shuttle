@@ -19,33 +19,67 @@ var (
 // It prefers origin and falls back to the first configured remote.
 // Any returned error means verification was inconclusive (auth/network/etc).
 func VerifyRemoteBranch(cwd, branch string) (bool, error) {
+	_, found, err := remoteBranchCommit(cwd, branch)
+	return found, err
+}
+
+func remoteBranchCommit(cwd, branch string) (string, bool, error) {
 	r, err := gogit.PlainOpen(cwd)
 	if err != nil {
-		return false, fmt.Errorf("open git repo: %w", err)
+		return "", false, fmt.Errorf("open git repo: %w", err)
 	}
 
 	remote, err := r.Remote("origin")
 	if err != nil {
 		remotes, remotesErr := r.Remotes()
 		if remotesErr != nil {
-			return false, fmt.Errorf("list remotes: %w", remotesErr)
+			return "", false, fmt.Errorf("list remotes: %w", remotesErr)
 		}
 		if len(remotes) == 0 {
-			return false, fmt.Errorf("no git remotes configured")
+			return "", false, fmt.Errorf("no git remotes configured")
 		}
 		remote = remotes[0]
 	}
 
 	refs, err := remote.List(&gogit.ListOptions{})
 	if err != nil {
-		return false, fmt.Errorf("list remote refs for %s: %w", remote.Config().Name, err)
+		return "", false, fmt.Errorf("list remote refs for %s: %w", remote.Config().Name, err)
 	}
 
 	target := plumbing.NewBranchReferenceName(branch)
 	for _, ref := range refs {
 		if ref.Name() == target {
-			return true, nil
+			return ref.Hash().String(), true, nil
 		}
 	}
-	return false, nil
+	return "", false, nil
+}
+
+func checkoutVerifiedCandidate(cwd, branch, candidate string) error {
+	r, err := gogit.PlainOpen(cwd)
+	if err != nil {
+		return fmt.Errorf("open candidate checkout: %w", err)
+	}
+	w, err := r.Worktree()
+	if err != nil {
+		return fmt.Errorf("open candidate worktree: %w", err)
+	}
+	status, err := w.Status()
+	if err != nil {
+		return fmt.Errorf("inspect candidate worktree: %w", err)
+	}
+	if !status.IsClean() {
+		return fmt.Errorf("candidate worktree is dirty; commit or discard changes before verification")
+	}
+	if err := w.Checkout(&gogit.CheckoutOptions{Hash: plumbing.NewHash(candidate)}); err != nil {
+		return fmt.Errorf("checkout candidate %s: %w", candidate, err)
+	}
+	head, err := r.Head()
+	if err != nil {
+		return fmt.Errorf("read candidate HEAD: %w", err)
+	}
+	if head.Hash().String() != candidate {
+		return fmt.Errorf("candidate checkout is %s, expected %s for branch %s", head.Hash(), candidate, branch)
+	}
+	return nil
 }
