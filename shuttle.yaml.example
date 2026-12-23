@@ -5,6 +5,14 @@ work_root: .shuttle
 delivery_mode: pr
 concurrency: 2
 default_timeout: 30m
+# Optional cumulative run and child-retry budgets. Zero/unset is unlimited.
+# Cost values use estimated USD millionths; a worker must declare support and
+# report a cost before Shuttle can enforce a configured ceiling.
+# budgets:
+#   max_active: 45m
+#   max_invocations: 12
+#   max_repairs: 2
+#   max_estimated_cost_usd_micros: 9000000 # $9.00
 test:
   command: ["go", "test", "./..."]
 # Optional named checks replace test.command. Required failures and policy

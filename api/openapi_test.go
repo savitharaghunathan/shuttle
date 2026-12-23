@@ -37,12 +37,12 @@ func TestOpenAPIDocumentsMultiRepo(t *testing.T) {
 		}
 	}
 	run := doc.Components.Schemas["Run"]
-	for _, name := range []string{"verification_results", "verification_diff"} {
+	for _, name := range []string{"verification_results", "verification_diff", "budget", "worker_attempts"} {
 		if _, ok := run.Properties[name]; !ok {
 			t.Fatalf("Run schema has no %s property", name)
 		}
 	}
-	for _, name := range []string{"VerificationResult", "VerificationDiff"} {
+	for _, name := range []string{"VerificationResult", "VerificationDiff", "BudgetSnapshot", "WorkerAttempt"} {
 		if _, ok := doc.Components.Schemas[name]; !ok {
 			t.Fatalf("schema %s missing", name)
 		}

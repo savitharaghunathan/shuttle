@@ -663,8 +663,36 @@ func printRun(out io.Writer, s *store.Store, runID string, opts printRunOpts) er
 		fmt.Fprintln(out)
 	}
 	fmt.Fprintf(out, "status: %s\n", run.Status)
+	budget, err := s.GetBudgetSnapshot(run.BudgetGroupID)
+	if err != nil {
+		return err
+	}
+	costSummary := "unknown"
+	if budget.CostKnown {
+		costSummary = fmt.Sprintf("$%.6f/%s", float64(budget.CostMicros)/1_000_000, budgetCostLimit(budget.MaxCostMicros))
+	}
+	fmt.Fprintf(out, "budget: active %s/%s, agent calls %d/%s, repairs %d/%s, cost %s\n",
+		time.Duration(budget.ActiveMS)*time.Millisecond, budgetDurationLimit(budget.MaxActiveMS), budget.Invocations, budgetLimit(budget.MaxInvocations), budget.Repairs, budgetLimit(budget.MaxRepairs), costSummary)
+	fmt.Fprintf(out, "budget remaining: active %s, agent calls %s, repairs %s, cost %s\n",
+		remainingDuration(budget.RemainingActiveMS), remainingCount(budget.RemainingInvocations), remainingCount(budget.RemainingRepairs), remainingCost(budget.RemainingCostMicros, budget.CostKnown, budget.MaxCostMicros))
+	if budget.StopReason != "" {
+		fmt.Fprintf(out, "budget stop reason: %s\n", budget.StopReason)
+	}
 	for _, sr := range stages {
 		fmt.Fprintf(out, "stage: %s\tstatus: %s\tworker: %s\tattempt: %d\n", sr.StageID, sr.Status, sr.Worker, sr.Attempt)
+	}
+	attempts, err := s.ListWorkerAttempts(runID)
+	if err != nil {
+		return err
+	}
+	for _, attempt := range attempts {
+		fmt.Fprintf(out, "attempt: stage %s #%d worker %s status %s active %s", attempt.StageID, attempt.Attempt, attempt.Worker, attempt.Status, time.Duration(attempt.ActiveMS)*time.Millisecond)
+		if attempt.EstimatedCostMicros != nil {
+			fmt.Fprintf(out, " cost $%.6f", float64(*attempt.EstimatedCostMicros)/1_000_000)
+		} else {
+			fmt.Fprint(out, " cost unknown")
+		}
+		fmt.Fprintln(out)
 	}
 	verificationResults, err := s.ListVerificationResults(runID)
 	if err != nil {
@@ -741,6 +769,51 @@ func printRunMetadata(out io.Writer, s *store.Store, run store.Run) {
 	fmt.Fprintf(out, "run dir: %s\n", run.RunDir)
 }
 
+func budgetDurationLimit(milliseconds int64) string {
+	if milliseconds <= 0 {
+		return "unlimited"
+	}
+	return (time.Duration(milliseconds) * time.Millisecond).String()
+}
+
+func budgetLimit(limit int) string {
+	if limit <= 0 {
+		return "unlimited"
+	}
+	return fmt.Sprint(limit)
+}
+
+func budgetCostLimit(micros int64) string {
+	if micros <= 0 {
+		return "unlimited"
+	}
+	return fmt.Sprintf("$%.6f", float64(micros)/1_000_000)
+}
+
+func remainingDuration(value *int64) string {
+	if value == nil {
+		return "unlimited"
+	}
+	return (time.Duration(*value) * time.Millisecond).String()
+}
+
+func remainingCount(value *int) string {
+	if value == nil {
+		return "unlimited"
+	}
+	return fmt.Sprint(*value)
+}
+
+func remainingCost(value *int64, known bool, limit int64) string {
+	if limit <= 0 {
+		return "unlimited"
+	}
+	if !known || value == nil {
+		return "unknown"
+	}
+	return fmt.Sprintf("$%.6f", float64(*value)/1_000_000)
+}
+
 func printGateHints(out io.Writer, run store.Run, stages []store.StageRun) {
 	for _, sr := range stages {
 		if sr.Status != store.StageStatusWaitingApproval {
@@ -805,13 +878,14 @@ func runBranch(s *store.Store, run store.Run) string {
 
 func writeRunDetailJSON(out io.Writer, s *store.Store, run store.Run, stages []store.StageRun) error {
 	type stageJSON struct {
-		ID      string  `json:"id"`
-		Worker  string  `json:"worker"`
-		Status  string  `json:"status"`
-		Attempt int     `json:"attempt"`
-		Retries int     `json:"retries"`
-		Summary *string `json:"summary,omitempty"`
-		LogPath *string `json:"log_path,omitempty"`
+		ID             string  `json:"id"`
+		Worker         string  `json:"worker"`
+		Status         string  `json:"status"`
+		Attempt        int     `json:"attempt"`
+		Retries        int     `json:"retries"`
+		Summary        *string `json:"summary,omitempty"`
+		LogPath        *string `json:"log_path,omitempty"`
+		ApprovalWaitMS int64   `json:"approval_wait_ms"`
 	}
 	type runJSON struct {
 		ID                  string                     `json:"id"`
@@ -829,6 +903,8 @@ func writeRunDetailJSON(out io.Writer, s *store.Store, run store.Run, stages []s
 		DeliveredSHA        string                     `json:"delivered_sha,omitempty"`
 		VerificationResults []store.VerificationResult `json:"verification_results,omitempty"`
 		VerificationDiff    *store.VerificationDiff    `json:"verification_diff,omitempty"`
+		Budget              store.BudgetSnapshot       `json:"budget"`
+		WorkerAttempts      []store.WorkerAttempt      `json:"worker_attempts"`
 		OutputsMode         string                     `json:"outputs_mode,omitempty"`
 		DeliveryMode        string                     `json:"delivery_mode"`
 		CWD                 string                     `json:"cwd"`
@@ -848,6 +924,14 @@ func writeRunDetailJSON(out io.Writer, s *store.Store, run store.Run, stages []s
 		verificationDiff = &diff
 	} else if !errors.Is(diffErr, store.ErrVerificationDiffNotFound) {
 		return diffErr
+	}
+	budget, err := s.GetBudgetSnapshot(run.BudgetGroupID)
+	if err != nil {
+		return err
+	}
+	workerAttempts, err := s.ListWorkerAttempts(run.ID)
+	if err != nil {
+		return err
 	}
 
 	currentStage := ""
@@ -870,6 +954,8 @@ func writeRunDetailJSON(out io.Writer, s *store.Store, run store.Run, stages []s
 		DeliveredSHA:        run.DeliveredSHA,
 		VerificationResults: verificationResults,
 		VerificationDiff:    verificationDiff,
+		Budget:              budget,
+		WorkerAttempts:      workerAttempts,
 		OutputsMode:         outputsMode(run.TemplateID),
 		DeliveryMode:        run.DeliveryMode,
 		CWD:                 run.CWD,
@@ -882,13 +968,14 @@ func writeRunDetailJSON(out io.Writer, s *store.Store, run store.Run, stages []s
 	}
 	for _, sr := range stages {
 		detail.Stages = append(detail.Stages, stageJSON{
-			ID:      sr.StageID,
-			Worker:  sr.Worker,
-			Status:  string(sr.Status),
-			Attempt: sr.Attempt,
-			Retries: sr.Retries,
-			Summary: sr.Summary,
-			LogPath: sr.LogPath,
+			ID:             sr.StageID,
+			Worker:         sr.Worker,
+			Status:         string(sr.Status),
+			Attempt:        sr.Attempt,
+			Retries:        sr.Retries,
+			Summary:        sr.Summary,
+			LogPath:        sr.LogPath,
+			ApprovalWaitMS: sr.ApprovalWaitMS,
 		})
 	}
 	enc := json.NewEncoder(out)

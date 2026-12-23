@@ -115,18 +115,21 @@ type runResponse struct {
 	DeliveredSHA        string                     `json:"delivered_sha,omitempty"`
 	VerificationResults []store.VerificationResult `json:"verification_results,omitempty"`
 	VerificationDiff    *store.VerificationDiff    `json:"verification_diff,omitempty"`
+	Budget              store.BudgetSnapshot       `json:"budget"`
+	WorkerAttempts      []store.WorkerAttempt      `json:"worker_attempts"`
 	Warnings            []string                   `json:"warnings,omitempty"`
 	Stages              []stageResponse            `json:"stages"`
 }
 
 type stageResponse struct {
-	ID      string  `json:"id"`
-	Worker  string  `json:"worker"`
-	Status  string  `json:"status"`
-	Attempt int     `json:"attempt"`
-	Retries int     `json:"retries"`
-	Summary *string `json:"summary,omitempty"`
-	LogPath *string `json:"log_path,omitempty"`
+	ID             string  `json:"id"`
+	Worker         string  `json:"worker"`
+	Status         string  `json:"status"`
+	Attempt        int     `json:"attempt"`
+	Retries        int     `json:"retries"`
+	Summary        *string `json:"summary,omitempty"`
+	LogPath        *string `json:"log_path,omitempty"`
+	ApprovalWaitMS int64   `json:"approval_wait_ms"`
 }
 
 type retryRequest struct {
@@ -761,6 +764,16 @@ func (s *Server) writeRun(w http.ResponseWriter, status int, repo *RepoEngine, r
 		writeError(w, http.StatusInternalServerError, diffErr)
 		return
 	}
+	budget, err := repo.Store.GetBudgetSnapshot(run.BudgetGroupID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	workerAttempts, err := repo.Store.ListWorkerAttempts(runID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
 	var pl *pipeline.Pipeline
 	outputsMode := ""
 	if repo.Engine.TemplateLoader != nil {
@@ -794,18 +807,21 @@ func (s *Server) writeRun(w http.ResponseWriter, status int, repo *RepoEngine, r
 		DeliveredSHA:        run.DeliveredSHA,
 		VerificationResults: verificationResults,
 		VerificationDiff:    verificationDiff,
+		Budget:              budget,
+		WorkerAttempts:      workerAttempts,
 		Warnings:            repo.Engine.StartWarnings(runID),
 		Stages:              make([]stageResponse, 0, len(stages)),
 	}
 	for _, stage := range stages {
 		resp.Stages = append(resp.Stages, stageResponse{
-			ID:      stage.StageID,
-			Worker:  stage.Worker,
-			Status:  string(stage.Status),
-			Attempt: stage.Attempt,
-			Retries: stage.Retries,
-			Summary: stage.Summary,
-			LogPath: stage.LogPath,
+			ID:             stage.StageID,
+			Worker:         stage.Worker,
+			Status:         string(stage.Status),
+			Attempt:        stage.Attempt,
+			Retries:        stage.Retries,
+			Summary:        stage.Summary,
+			LogPath:        stage.LogPath,
+			ApprovalWaitMS: stage.ApprovalWaitMS,
 		})
 	}
 	writeJSON(w, status, resp)

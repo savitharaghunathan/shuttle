@@ -8,6 +8,11 @@ readonly_worker: cursor
 allow_unrestricted: true # explicit consent; use local_sandbox: true when supported
 work_root: .shuttle
 delivery_mode: pr # pr (default), branch, or patch
+budgets:
+  max_active: 45m
+  max_invocations: 12
+  max_repairs: 2
+  max_estimated_cost_usd_micros: 9000000 # $9.00
 test:
   command: ["go", "test", "./..."]
 verification:
@@ -49,6 +54,8 @@ Delivery defaults to pull request mode (`delivery_mode: pr`). Set `delivery_mode
 Imported repositories get a `test.command` only when Shuttle recognizes a Go, Node, or Python project marker. For an unrecognized project, configure a real command before unattended headless runs. A gated run with no command reports the test stage as skipped and waits for operator review; a headless run fails before publication. Older generated configs may contain `test.command: ["true"]`; Shuttle treats that legacy placeholder as skipped. Deliberate dry-run fixtures can set `test.allow_unverified: true` to permit a headless run to continue with an explicitly skipped check. This setting should not be used for production repositories.
 
 Named `verification.checks` replace `test.command` for the test stage. Each check has a name, an argv command, a required or optional policy (required by default), and an optional timeout. Without named checks, the legacy `test.command` runs as one required check named `test`. Set `compare_base: true` to run the same checks at the pinned base SHA and candidate; a required baseline result that cannot be produced blocks delivery. A candidate failure blocks by default, including when the baseline also failed; set `allow_preexisting_failures: true` only when the repository explicitly permits known failures. Protected path glob matches and changed-file/line caps are reported and block delivery. `shuttle status --json` and the API run detail include each phase's command, SHA, outcome, duration, exit status, and log path, plus the diff summary.
+
+`budgets` are optional limits shared by a run and child retries. `max_active` counts summed worker execution time and excludes approval waits; `max_invocations` counts each configured agent worker dispatch, including stage retries; `max_repairs` counts child retry runs; and `max_estimated_cost_usd_micros` uses estimated USD millionths (9,000,000 is $9). Unset or zero limits are unlimited. Resuming the same run keeps its usage; `shuttle retry` shares the parent's limits and counters. A cost limit requires the selected worker to declare estimated-cost reporting before dispatch, and each started call must return a cost value. Usage that a worker cannot report remains `null`/unknown in status. Run details show limits, used values, approval wait, worker attempts, and the reason a budget stopped a run.
 
 Built-in agent presets: `claude`, `codex`, `opencode`, `cursor`. Add any other agent under `workers:` in `shuttle.yaml` and use `--agent <name>` — no code change required. List registered workers with `shuttle workers`. Also: `intake`, `shell`, `exec`, `manual`.
 
