@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/savitharaghunathan/shuttle/internal/home"
+	"github.com/savitharaghunathan/shuttle/internal/inputlimit"
 	"gopkg.in/yaml.v3"
 )
 
@@ -32,7 +33,7 @@ func GlobalPath() string {
 // the defaults. Unknown keys and malformed YAML are errors that name the path.
 func LoadGlobal() (Global, error) {
 	path := GlobalPath()
-	data, err := os.ReadFile(path)
+	data, err := inputlimit.ReadFile(path, inputlimit.MaxConfigBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return Global{}, nil
 	}

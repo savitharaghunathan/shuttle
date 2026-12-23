@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/savitharaghunathan/shuttle/internal/inputlimit"
 	"github.com/savitharaghunathan/shuttle/internal/store"
 )
 
@@ -28,6 +29,16 @@ func TestWorkersUsesDefaultsWithoutConfigFile(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("workers output %q missing %q", got, want)
 		}
+	}
+}
+
+func TestLoadPipelineTemplateRejectsOversizedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "large.yaml")
+	if err := os.WriteFile(path, []byte(strings.Repeat("#", int(inputlimit.MaxPipelineBytes+1))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadPipelineTemplate(path); !errors.Is(err, inputlimit.ErrTooLarge) {
+		t.Fatalf("loadPipelineTemplate oversized file error=%v", err)
 	}
 }
 

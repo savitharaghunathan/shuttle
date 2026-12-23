@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
 	"sort"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	shuttleapi "github.com/savitharaghunathan/shuttle/api"
+	"github.com/savitharaghunathan/shuttle/internal/inputlimit"
 	"github.com/savitharaghunathan/shuttle/internal/issue"
 	"github.com/savitharaghunathan/shuttle/internal/pipeline"
 	"github.com/savitharaghunathan/shuttle/internal/runinput"
@@ -171,8 +173,8 @@ func (s *Server) runRepo(w http.ResponseWriter, raw string) (*RepoEngine, string
 
 func (s *Server) createRun(w http.ResponseWriter, r *http.Request) {
 	var req createRunRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("decode request: %w", err))
+	if status, err := decodeJSONRequest(w, r, &req, false); err != nil {
+		writeError(w, status, err)
 		return
 	}
 	if req.TemplateID == "" {
@@ -422,7 +424,10 @@ func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
 	}
 	var req retryRequest
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req) // empty body OK
+		if status, err := decodeJSONRequest(w, r, &req, true); err != nil {
+			writeError(w, status, err)
+			return
+		}
 	}
 	res, err := repo.Engine.RetryPrepare(r.Context(), id, pipeline.RetryParams{Agent: req.Agent, Model: req.Model, Force: req.Force})
 	if err != nil {
@@ -475,8 +480,8 @@ func (s *Server) rejectRun(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) decideRun(w http.ResponseWriter, r *http.Request, approve bool) {
 	var req decisionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("decode request: %w", err))
+	if status, err := decodeJSONRequest(w, r, &req, false); err != nil {
+		writeError(w, status, err)
 		return
 	}
 	if req.StageID == "" {
@@ -532,6 +537,34 @@ func (s *Server) decideRun(w http.ResponseWriter, r *http.Request, approve bool)
 		return
 	}
 	s.writeRun(w, http.StatusOK, repo, runID)
+}
+
+func decodeJSONRequest(w http.ResponseWriter, r *http.Request, target any, allowEmpty bool) (int, error) {
+	r.Body = http.MaxBytesReader(w, r.Body, inputlimit.MaxAPIRequestBytes)
+	decoder := json.NewDecoder(r.Body)
+	err := decoder.Decode(target)
+	if allowEmpty && errors.Is(err, io.EOF) {
+		return 0, nil
+	}
+	if err != nil {
+		return requestDecodeError(err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			err = errors.New("request body contains multiple JSON values")
+		}
+		return requestDecodeError(err)
+	}
+	return 0, nil
+}
+
+func requestDecodeError(err error) (int, error) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d bytes", inputlimit.MaxAPIRequestBytes)
+	}
+	return http.StatusBadRequest, fmt.Errorf("decode request: %w", err)
 }
 
 func (s *Server) listPipelines(w http.ResponseWriter, r *http.Request) {

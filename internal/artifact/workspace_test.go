@@ -2,11 +2,13 @@ package artifact_test
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/savitharaghunathan/shuttle/internal/artifact"
+	"github.com/savitharaghunathan/shuttle/internal/inputlimit"
 )
 
 func TestInitRunCreatesLayout(t *testing.T) {
@@ -29,6 +31,24 @@ func TestInitRunCreatesLayout(t *testing.T) {
 		if !info.IsDir() {
 			t.Fatalf("%s is not a directory", sub)
 		}
+	}
+}
+
+func TestSpecInputOverLimitIsRejected(t *testing.T) {
+	workRoot := t.TempDir()
+	runDir, err := artifact.InitRun(workRoot, "run-large")
+	if err != nil {
+		t.Fatal(err)
+	}
+	specPath := filepath.Join(t.TempDir(), "large.md")
+	if err := os.WriteFile(specPath, bytes.Repeat([]byte("x"), int(inputlimit.MaxTaskSpecBytes+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := artifact.CopySpec(runDir, specPath); !errors.Is(err, inputlimit.ErrTooLarge) {
+		t.Fatalf("CopySpec oversized input error=%v", err)
+	}
+	if err := artifact.WriteSpec(runDir, bytes.Repeat([]byte("x"), int(inputlimit.MaxTaskSpecBytes+1))); !errors.Is(err, inputlimit.ErrTooLarge) {
+		t.Fatalf("WriteSpec oversized input error=%v", err)
 	}
 }
 

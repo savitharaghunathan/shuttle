@@ -1,10 +1,13 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/savitharaghunathan/shuttle/internal/inputlimit"
 )
 
 func useGlobalHome(t *testing.T) string {
@@ -73,6 +76,14 @@ func TestLoadGlobalMalformedNamesPath(t *testing.T) {
 	_, err := LoadGlobal()
 	if err == nil || !strings.Contains(err.Error(), path) {
 		t.Fatalf("error = %v, want one naming %s", err, path)
+	}
+}
+
+func TestLoadGlobalRejectsOversizedConfig(t *testing.T) {
+	dir := useGlobalHome(t)
+	writeGlobalFile(t, dir, strings.Repeat("#", int(inputlimit.MaxConfigBytes+1)))
+	if _, err := LoadGlobal(); !errors.Is(err, inputlimit.ErrTooLarge) {
+		t.Fatalf("LoadGlobal oversized config error=%v", err)
 	}
 }
 
