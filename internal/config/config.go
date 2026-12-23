@@ -3,7 +3,9 @@ package config
 import (
 	"fmt"
 	"os"
+	"path"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/savitharaghunathan/shuttle/internal/ate"
@@ -22,6 +24,27 @@ type StageConfig struct {
 	AllowUnverified bool     `yaml:"allow_unverified,omitempty"`
 }
 
+const (
+	CheckPolicyRequired = "required"
+	CheckPolicyOptional = "optional"
+)
+
+type VerificationCheck struct {
+	Name    string        `yaml:"name"`
+	Command []string      `yaml:"command"`
+	Policy  string        `yaml:"policy,omitempty"`
+	Timeout time.Duration `yaml:"timeout,omitempty"`
+}
+
+type VerificationConfig struct {
+	Checks                   []VerificationCheck `yaml:"checks,omitempty"`
+	CompareBase              bool                `yaml:"compare_base,omitempty"`
+	AllowPreexistingFailures bool                `yaml:"allow_preexisting_failures,omitempty"`
+	ProtectedPaths           []string            `yaml:"protected_paths,omitempty"`
+	MaxChangedFiles          int                 `yaml:"max_changed_files,omitempty"`
+	MaxDiffLines             int                 `yaml:"max_diff_lines,omitempty"`
+}
+
 // Config is the top-level shuttle.yaml configuration.
 type Config struct {
 	DefaultWorker     string                  `yaml:"default_worker,omitempty"`
@@ -33,6 +56,7 @@ type Config struct {
 	DeliveryMode      string                  `yaml:"delivery_mode,omitempty"`
 	Concurrency       int                     `yaml:"concurrency,omitempty"`
 	DefaultTimeout    time.Duration           `yaml:"default_timeout,omitempty"`
+	Verification      VerificationConfig      `yaml:"verification,omitempty"`
 	Test              StageConfig             `yaml:"test,omitempty"`
 	OpenPR            StageConfig             `yaml:"open_pr,omitempty"`
 	Ship              StageConfig             `yaml:"ship,omitempty"`
@@ -50,6 +74,7 @@ type fileConfig struct {
 	DeliveryMode      string                      `yaml:"delivery_mode"`
 	Concurrency       int                         `yaml:"concurrency"`
 	DefaultTimeout    time.Duration               `yaml:"default_timeout"`
+	Verification      VerificationConfig          `yaml:"verification"`
 	Test              StageConfig                 `yaml:"test"`
 	OpenPR            StageConfig                 `yaml:"open_pr"`
 	Ship              StageConfig                 `yaml:"ship"`
@@ -76,6 +101,9 @@ func Load(path string) (*Config, error) {
 	}
 
 	cfg := applyDefaults(&raw)
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("validate config %s: %w", path, err)
+	}
 	return cfg, nil
 }
 
@@ -95,6 +123,7 @@ func applyDefaults(raw *fileConfig) *Config {
 		DeliveryMode:      raw.DeliveryMode,
 		Concurrency:       raw.Concurrency,
 		DefaultTimeout:    raw.DefaultTimeout,
+		Verification:      raw.Verification,
 		Test:              raw.Test,
 		OpenPR:            raw.OpenPR,
 		Ship:              raw.Ship,
@@ -146,6 +175,63 @@ func applyDefaults(raw *fileConfig) *Config {
 	}
 
 	return cfg
+}
+
+func (c *Config) Validate() error {
+	seen := make(map[string]bool, len(c.Verification.Checks))
+	for i, check := range c.Verification.Checks {
+		if strings.TrimSpace(check.Name) == "" {
+			return fmt.Errorf("verification.checks[%d].name is required", i)
+		}
+		for _, r := range check.Name {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+				return fmt.Errorf("verification check name %q may contain only letters, digits, dot, underscore, and hyphen", check.Name)
+			}
+		}
+		if seen[check.Name] {
+			return fmt.Errorf("duplicate verification check name %q", check.Name)
+		}
+		seen[check.Name] = true
+		if len(check.Command) == 0 || strings.TrimSpace(check.Command[0]) == "" {
+			return fmt.Errorf("verification check %q command is required", check.Name)
+		}
+		if check.Policy != "" && check.Policy != CheckPolicyRequired && check.Policy != CheckPolicyOptional {
+			return fmt.Errorf("verification check %q has invalid policy %q (want required or optional)", check.Name, check.Policy)
+		}
+		if check.Timeout < 0 {
+			return fmt.Errorf("verification check %q timeout must be positive", check.Name)
+		}
+	}
+	if c.Verification.MaxChangedFiles < 0 || c.Verification.MaxDiffLines < 0 {
+		return fmt.Errorf("verification diff limits must be non-negative")
+	}
+	for _, pattern := range c.Verification.ProtectedPaths {
+		if strings.TrimSpace(pattern) == "" || strings.HasPrefix(pattern, "/") || strings.Contains(pattern, `\`) {
+			return fmt.Errorf("invalid protected path pattern %q", pattern)
+		}
+		if _, err := path.Match(pattern, ""); err != nil {
+			return fmt.Errorf("invalid protected path pattern %q: %w", pattern, err)
+		}
+	}
+	return nil
+}
+
+// EffectiveVerificationChecks maps legacy test.command to one required check
+// when no named verification checks are configured.
+func (c *Config) EffectiveVerificationChecks() []VerificationCheck {
+	if len(c.Verification.Checks) > 0 {
+		checks := append([]VerificationCheck(nil), c.Verification.Checks...)
+		for i := range checks {
+			if checks[i].Policy == "" {
+				checks[i].Policy = CheckPolicyRequired
+			}
+		}
+		return checks
+	}
+	if len(c.Test.Command) == 0 {
+		return nil
+	}
+	return []VerificationCheck{{Name: "test", Command: append([]string(nil), c.Test.Command...), Policy: CheckPolicyRequired, Timeout: c.DefaultTimeout}}
 }
 
 var nonProductionShipCommands = [][]string{
