@@ -153,14 +153,8 @@ func (e *Engine) EnsurePipeline(runID string) error {
 }
 
 func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
-	if e.Cfg == nil || (!e.Cfg.LocalSandbox && !e.Cfg.AllowUnrestricted) {
-		return "", fmt.Errorf("local worker execution requires explicit consent: set allow_unrestricted: true or local_sandbox: true in shuttle.yaml")
-	}
-	if e.Cfg.LocalSandbox {
-		caps := worker.LocalSandbox()
-		if !caps.FilesystemReadOnly || !caps.RunDirWritable {
-			return "", fmt.Errorf("local sandbox was required but is unavailable (%s)", caps.Backend)
-		}
+	if err := e.validateLocalWorkerPolicy(); err != nil {
+		return "", err
 	}
 	if err := Validate(p.Pipeline); err != nil {
 		return "", fmt.Errorf("validate pipeline: %w", err)
@@ -407,6 +401,9 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 
 	if isRunTerminal(run.Status) {
 		return true, nil
+	}
+	if err := e.validateLocalWorkerPolicy(); err != nil {
+		return false, err
 	}
 
 	stages, err := e.Store.GetStageRuns(runID)
@@ -706,6 +703,7 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			RunID:    runID,
 			StageID:  sid,
 			WorkDir:  run.CWD,
+			RepoPath: run.RepoPath,
 			RunDir:   run.RunDir,
 			SpecPath: specPath,
 			Prompt:   renderedPrompt,
@@ -882,6 +880,19 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 	}
 
 	return false, nil
+}
+
+func (e *Engine) validateLocalWorkerPolicy() error {
+	if e.Cfg == nil || (!e.Cfg.LocalSandbox && !e.Cfg.AllowUnrestricted) {
+		return fmt.Errorf("local worker execution requires explicit consent: set allow_unrestricted: true or local_sandbox: true in shuttle.yaml")
+	}
+	if e.Cfg.LocalSandbox {
+		caps := worker.LocalSandbox()
+		if !caps.FilesystemReadOnly || !caps.RunDirWritable {
+			return fmt.Errorf("local sandbox was required but is unavailable (%s)", caps.Backend)
+		}
+	}
+	return nil
 }
 
 func (e *Engine) RunUntilBlockOrDone(ctx context.Context, runID string) error {

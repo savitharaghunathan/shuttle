@@ -51,12 +51,22 @@ func runArgv(ctx context.Context, req Request, argv []string) (Result, error) {
 		ctx, cancel = context.WithTimeout(ctx, req.Timeout)
 		defer cancel()
 	}
+	var gitCtx *sandboxGitContext
 	if req.Sandbox {
 		var err error
-		argv, err = sandboxArgv(argv, req.WorkDir, req.RunDir, req.ReadOnly, req.Network)
+		var sandboxEnv map[string]string
+		argv, sandboxEnv, gitCtx, err = sandboxArgv(argv, req.WorkDir, req.RepoPath, req.RunDir, req.StageID, req.ReadOnly, req.Network)
 		if err != nil {
 			return Result{Status: StatusFailed}, err
 		}
+		env := make(map[string]string, len(req.Env)+len(sandboxEnv))
+		for key, value := range req.Env {
+			env[key] = value
+		}
+		for key, value := range sandboxEnv {
+			env[key] = value
+		}
+		req.Env = env
 	}
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
@@ -83,6 +93,16 @@ func runArgv(ctx context.Context, req Request, argv []string) (Result, error) {
 	cmd.Stderr = out
 
 	err := cmd.Run()
+	if gitCtx != nil {
+		if restoreErr := restoreSandboxGit(gitCtx); restoreErr != nil {
+			return Result{Status: StatusFailed, Summary: buf.String()}, restoreErr
+		}
+		if err == nil {
+			if importErr := importSandboxGit(req.WorkDir, req.RunDir, req.Branch); importErr != nil {
+				return Result{Status: StatusFailed, Summary: buf.String()}, importErr
+			}
+		}
+	}
 	result := Result{
 		Status:  StatusSucceeded,
 		Summary: buf.String(),

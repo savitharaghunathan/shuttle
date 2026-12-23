@@ -20,6 +20,7 @@ type Request struct {
 	RunID    string
 	StageID  string
 	WorkDir  string
+	RepoPath string
 	RunDir   string
 	Prompt   string
 	SpecPath string

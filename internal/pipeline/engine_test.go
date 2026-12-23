@@ -69,6 +69,23 @@ func TestStartRunRequiresExplicitLocalExecutionConsent(t *testing.T) {
 	}
 }
 
+func TestTickRechecksConsentBeforeResumingLocalWorkers(t *testing.T) {
+	eng, dir := newTestEngine(t, map[string]worker.Result{"build": {Status: worker.StatusSucceeded, Summary: "built"}})
+	pl := &Pipeline{ID: "consent", Stages: []Stage{{ID: "build", Worker: "fake"}}}
+	eng.TemplateLoader = func(string) (*Pipeline, error) { return pl, nil }
+	runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Cfg.AllowUnrestricted = false
+	if _, err := eng.Tick(context.Background(), runID); err == nil || !strings.Contains(err.Error(), "explicit consent") {
+		t.Fatalf("Tick() error = %v, want explicit consent error", err)
+	}
+	if got, err := eng.Store.GetRun(runID); err != nil || got.Status != store.RunStatusRunning {
+		t.Fatalf("run status=%q err=%v; want running after rejected dispatch", got.Status, err)
+	}
+}
+
 func TestRequiredSandboxOverridesUnrestrictedConsent(t *testing.T) {
 	if caps := worker.LocalSandbox(); caps.FilesystemReadOnly && caps.RunDirWritable {
 		t.Skip("platform provides the required sandbox backend")

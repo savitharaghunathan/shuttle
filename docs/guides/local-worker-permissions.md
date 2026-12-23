@@ -14,17 +14,31 @@ permissions. The sandbox setting takes precedence. Use only a trusted, local
 repository config is not consent to execute code.
 
 Local sandbox enforcement currently uses Bubblewrap (`bwrap`) on Linux. Other
-platforms report the backend as unavailable. If `local_sandbox: true` is set
-without an available backend, Shuttle fails before creating a run.
+platforms report the backend as unavailable. Shuttle probes whether Bubblewrap
+can create the required namespaces before reporting enforcement. If
+`local_sandbox: true` is set without a usable backend, Shuttle fails before
+creating a run.
 
 With the local sandbox enabled, the filesystem is read-only by default.
-Implementation stages can write to their assigned run worktree and the run
-directory. Read-only stages can write only to the run directory for logs and
-declared artifacts. Host environment variables are excluded except for a
-small runtime set (`PATH`, `HOME`, locale and temporary-directory variables)
-and Shuttle's run-scoped variables. Network access is disabled by default;
-set `network: true` on a stage when it needs network access.
+Implementation stages can write to their assigned run worktree, private Git
+metadata, and their declared artifacts directory. Read-only stages can write
+only to their own artifacts directory and run-scoped temporary and home
+directories; other run data stays read-only. Shuttle stores logs outside the
+worker process. The sandbox mounts only system runtime directories, the
+assigned worktree when the stage can edit, the run directory, and the original
+repository's Git object database read-only. It does not mount the host home
+directory or host Unix sockets. Host environment variables are excluded except
+locale and Shuttle's run-scoped variables; `HOME`, `TMPDIR` and `PATH` point to
+sandbox locations. Network access is disabled by default; set `network: true`
+on a stage when it needs network access.
 
 Without `local_sandbox: true`, `allow_unrestricted: true` runs workers with
 the invoking user's permissions. `readonly` controls worker preset arguments
 in that mode, but is not an operating-system security boundary.
+
+Sandboxed workers do not inherit host credential files, credential helpers,
+SSH-agent sockets, or interactive GitHub CLI state. Worker runtimes that need
+those host credentials require unrestricted consent. A sandboxed stage with
+`network: true` gets network access only; it does not automatically get host
+credentials. Use `branch` or `patch` delivery when no GitHub authentication is
+available inside the sandbox.
