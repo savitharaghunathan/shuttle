@@ -666,6 +666,24 @@ func printRun(out io.Writer, s *store.Store, runID string, opts printRunOpts) er
 	for _, sr := range stages {
 		fmt.Fprintf(out, "stage: %s\tstatus: %s\tworker: %s\tattempt: %d\n", sr.StageID, sr.Status, sr.Worker, sr.Attempt)
 	}
+	verificationResults, err := s.ListVerificationResults(runID)
+	if err != nil {
+		return err
+	}
+	for _, result := range verificationResults {
+		fmt.Fprintf(out, "check: %s\tphase: %s\tstatus: %s\tclassification: %s\tduration: %s\n", result.CheckName, result.Phase, result.Outcome, result.Classification, time.Duration(result.DurationMS)*time.Millisecond)
+	}
+	if diff, err := s.GetVerificationDiff(runID); err == nil {
+		fmt.Fprintf(out, "diff: %d files, %d lines, %d test-like files\n", diff.ChangedFiles, diff.ChangedLines, len(diff.TestPaths))
+		if diff.ProtectedViolation {
+			fmt.Fprintf(out, "protected paths changed: %s\n", strings.Join(diff.ProtectedPaths, ", "))
+		}
+		if diff.LimitsExceeded {
+			fmt.Fprintln(out, "configured diff limit exceeded")
+		}
+	} else if !errors.Is(err, store.ErrVerificationDiffNotFound) {
+		return err
+	}
 	if opts.hints && run.Status == store.RunStatusBlocked {
 		printGateHints(out, run, stages)
 	}
@@ -796,28 +814,40 @@ func writeRunDetailJSON(out io.Writer, s *store.Store, run store.Run, stages []s
 		LogPath *string `json:"log_path,omitempty"`
 	}
 	type runJSON struct {
-		ID           string      `json:"id"`
-		ParentRunID  string      `json:"parent_run_id,omitempty"`
-		TemplateID   string      `json:"template_id"`
-		Status       string      `json:"status"`
-		Agent        string      `json:"agent"`
-		Model        string      `json:"model"`
-		IssueRef     string      `json:"issue_ref,omitempty"`
-		Branch       string      `json:"branch,omitempty"`
-		BaseSHA      string      `json:"base_sha,omitempty"`
-		CandidateSHA string      `json:"candidate_sha,omitempty"`
-		CheckedSHA   string      `json:"checked_sha,omitempty"`
-		ApprovedSHA  string      `json:"approved_sha,omitempty"`
-		DeliveredSHA string      `json:"delivered_sha,omitempty"`
-		OutputsMode  string      `json:"outputs_mode,omitempty"`
-		DeliveryMode string      `json:"delivery_mode"`
-		CWD          string      `json:"cwd"`
-		RunDir       string      `json:"run_dir"`
-		CreatedAt    string      `json:"created_at"`
-		UpdatedAt    string      `json:"updated_at"`
-		WallDuration int64       `json:"wall_duration"`
-		CurrentStage string      `json:"current_stage"`
-		Stages       []stageJSON `json:"stages"`
+		ID                  string                     `json:"id"`
+		ParentRunID         string                     `json:"parent_run_id,omitempty"`
+		TemplateID          string                     `json:"template_id"`
+		Status              string                     `json:"status"`
+		Agent               string                     `json:"agent"`
+		Model               string                     `json:"model"`
+		IssueRef            string                     `json:"issue_ref,omitempty"`
+		Branch              string                     `json:"branch,omitempty"`
+		BaseSHA             string                     `json:"base_sha,omitempty"`
+		CandidateSHA        string                     `json:"candidate_sha,omitempty"`
+		CheckedSHA          string                     `json:"checked_sha,omitempty"`
+		ApprovedSHA         string                     `json:"approved_sha,omitempty"`
+		DeliveredSHA        string                     `json:"delivered_sha,omitempty"`
+		VerificationResults []store.VerificationResult `json:"verification_results,omitempty"`
+		VerificationDiff    *store.VerificationDiff    `json:"verification_diff,omitempty"`
+		OutputsMode         string                     `json:"outputs_mode,omitempty"`
+		DeliveryMode        string                     `json:"delivery_mode"`
+		CWD                 string                     `json:"cwd"`
+		RunDir              string                     `json:"run_dir"`
+		CreatedAt           string                     `json:"created_at"`
+		UpdatedAt           string                     `json:"updated_at"`
+		WallDuration        int64                      `json:"wall_duration"`
+		CurrentStage        string                     `json:"current_stage"`
+		Stages              []stageJSON                `json:"stages"`
+	}
+	verificationResults, err := s.ListVerificationResults(run.ID)
+	if err != nil {
+		return err
+	}
+	var verificationDiff *store.VerificationDiff
+	if diff, diffErr := s.GetVerificationDiff(run.ID); diffErr == nil {
+		verificationDiff = &diff
+	} else if !errors.Is(diffErr, store.ErrVerificationDiffNotFound) {
+		return diffErr
 	}
 
 	currentStage := ""
@@ -825,28 +855,30 @@ func writeRunDetailJSON(out io.Writer, s *store.Store, run store.Run, stages []s
 		currentStage = pipeline.CurrentStage(pl, stages)
 	}
 	detail := runJSON{
-		ID:           run.ID,
-		ParentRunID:  run.ParentRunID,
-		TemplateID:   run.TemplateID,
-		Status:       string(run.Status),
-		Agent:        run.Agent,
-		Model:        run.Model,
-		IssueRef:     run.IssueRef,
-		Branch:       runBranch(s, run),
-		BaseSHA:      run.BaseSHA,
-		CandidateSHA: run.CandidateSHA,
-		CheckedSHA:   run.CheckedSHA,
-		ApprovedSHA:  run.ApprovedSHA,
-		DeliveredSHA: run.DeliveredSHA,
-		OutputsMode:  outputsMode(run.TemplateID),
-		DeliveryMode: run.DeliveryMode,
-		CWD:          run.CWD,
-		RunDir:       run.RunDir,
-		CreatedAt:    run.CreatedAt.UTC().Format(time.RFC3339),
-		UpdatedAt:    run.UpdatedAt.UTC().Format(time.RFC3339),
-		WallDuration: int64(runDuration(run).Seconds()),
-		CurrentStage: currentStage,
-		Stages:       make([]stageJSON, 0, len(stages)),
+		ID:                  run.ID,
+		ParentRunID:         run.ParentRunID,
+		TemplateID:          run.TemplateID,
+		Status:              string(run.Status),
+		Agent:               run.Agent,
+		Model:               run.Model,
+		IssueRef:            run.IssueRef,
+		Branch:              runBranch(s, run),
+		BaseSHA:             run.BaseSHA,
+		CandidateSHA:        run.CandidateSHA,
+		CheckedSHA:          run.CheckedSHA,
+		ApprovedSHA:         run.ApprovedSHA,
+		DeliveredSHA:        run.DeliveredSHA,
+		VerificationResults: verificationResults,
+		VerificationDiff:    verificationDiff,
+		OutputsMode:         outputsMode(run.TemplateID),
+		DeliveryMode:        run.DeliveryMode,
+		CWD:                 run.CWD,
+		RunDir:              run.RunDir,
+		CreatedAt:           run.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:           run.UpdatedAt.UTC().Format(time.RFC3339),
+		WallDuration:        int64(runDuration(run).Seconds()),
+		CurrentStage:        currentStage,
+		Stages:              make([]stageJSON, 0, len(stages)),
 	}
 	for _, sr := range stages {
 		detail.Stages = append(detail.Stages, stageJSON{

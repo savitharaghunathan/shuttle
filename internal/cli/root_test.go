@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -158,4 +159,39 @@ func chdir(t *testing.T, dir string) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestStatusJSONIncludesVerificationEvidence(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "shuttle.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	run := store.Run{ID: "verify-json", TemplateID: "custom", Status: store.RunStatusSucceeded, CWD: "/repo", RunDir: "/repo/.shuttle/runs/verify-json"}
+	if err := s.CreateRun(run); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveVerificationResult(store.VerificationResult{RunID: run.ID, CheckName: "unit", Phase: "candidate", SHA: "candidate", Command: []string{"go", "test", "./..."}, Outcome: "passed", DurationMS: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveVerificationDiff(store.VerificationDiff{RunID: run.ID, BaseSHA: "base", CandidateSHA: "candidate", Available: true, ChangedPaths: []string{"pkg/example_test.go"}, TestPaths: []string{"pkg/example_test.go"}, ChangedFiles: 1, ChangedLines: 2}); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := writeRunDetailJSON(&out, s, run, nil); err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		VerificationResults []store.VerificationResult `json:"verification_results"`
+		VerificationDiff    *store.VerificationDiff    `json:"verification_diff"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.VerificationResults) != 1 || body.VerificationResults[0].CheckName != "unit" {
+		t.Fatalf("verification results=%+v", body.VerificationResults)
+	}
+	if body.VerificationDiff == nil || body.VerificationDiff.ChangedFiles != 1 || len(body.VerificationDiff.TestPaths) != 1 {
+		t.Fatalf("verification diff=%+v", body.VerificationDiff)
+	}
 }

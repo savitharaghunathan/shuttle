@@ -92,29 +92,31 @@ type decisionRequest struct {
 }
 
 type runResponse struct {
-	ID           string          `json:"id"`
-	Repo         string          `json:"repo"`
-	TemplateID   string          `json:"template_id"`
-	Status       string          `json:"status"`
-	CWD          string          `json:"cwd"`
-	RunDir       string          `json:"run_dir"`
-	Agent        string          `json:"agent,omitempty"`
-	Model        string          `json:"model,omitempty"`
-	IssueRef     string          `json:"issue_ref,omitempty"`
-	ParentRunID  string          `json:"parent_run_id,omitempty"`
-	Remote       bool            `json:"remote,omitempty"`
-	CreatedAt    string          `json:"created_at"`
-	UpdatedAt    string          `json:"updated_at"`
-	CurrentStage string          `json:"current_stage"`
-	OutputsMode  string          `json:"outputs_mode,omitempty"`
-	DeliveryMode string          `json:"delivery_mode"`
-	BaseSHA      string          `json:"base_sha,omitempty"`
-	CandidateSHA string          `json:"candidate_sha,omitempty"`
-	CheckedSHA   string          `json:"checked_sha,omitempty"`
-	ApprovedSHA  string          `json:"approved_sha,omitempty"`
-	DeliveredSHA string          `json:"delivered_sha,omitempty"`
-	Warnings     []string        `json:"warnings,omitempty"`
-	Stages       []stageResponse `json:"stages"`
+	ID                  string                     `json:"id"`
+	Repo                string                     `json:"repo"`
+	TemplateID          string                     `json:"template_id"`
+	Status              string                     `json:"status"`
+	CWD                 string                     `json:"cwd"`
+	RunDir              string                     `json:"run_dir"`
+	Agent               string                     `json:"agent,omitempty"`
+	Model               string                     `json:"model,omitempty"`
+	IssueRef            string                     `json:"issue_ref,omitempty"`
+	ParentRunID         string                     `json:"parent_run_id,omitempty"`
+	Remote              bool                       `json:"remote,omitempty"`
+	CreatedAt           string                     `json:"created_at"`
+	UpdatedAt           string                     `json:"updated_at"`
+	CurrentStage        string                     `json:"current_stage"`
+	OutputsMode         string                     `json:"outputs_mode,omitempty"`
+	DeliveryMode        string                     `json:"delivery_mode"`
+	BaseSHA             string                     `json:"base_sha,omitempty"`
+	CandidateSHA        string                     `json:"candidate_sha,omitempty"`
+	CheckedSHA          string                     `json:"checked_sha,omitempty"`
+	ApprovedSHA         string                     `json:"approved_sha,omitempty"`
+	DeliveredSHA        string                     `json:"delivered_sha,omitempty"`
+	VerificationResults []store.VerificationResult `json:"verification_results,omitempty"`
+	VerificationDiff    *store.VerificationDiff    `json:"verification_diff,omitempty"`
+	Warnings            []string                   `json:"warnings,omitempty"`
+	Stages              []stageResponse            `json:"stages"`
 }
 
 type stageResponse struct {
@@ -747,6 +749,18 @@ func (s *Server) writeRun(w http.ResponseWriter, status int, repo *RepoEngine, r
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	verificationResults, err := repo.Store.ListVerificationResults(runID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	var verificationDiff *store.VerificationDiff
+	if diff, diffErr := repo.Store.GetVerificationDiff(runID); diffErr == nil {
+		verificationDiff = &diff
+	} else if !errors.Is(diffErr, store.ErrVerificationDiffNotFound) {
+		writeError(w, http.StatusInternalServerError, diffErr)
+		return
+	}
 	var pl *pipeline.Pipeline
 	outputsMode := ""
 	if repo.Engine.TemplateLoader != nil {
@@ -757,29 +771,31 @@ func (s *Server) writeRun(w http.ResponseWriter, status int, repo *RepoEngine, r
 	}
 
 	resp := runResponse{
-		ID:           run.ID,
-		Repo:         repo.ID(),
-		TemplateID:   run.TemplateID,
-		Status:       string(run.Status),
-		CWD:          run.CWD,
-		RunDir:       run.RunDir,
-		Agent:        run.Agent,
-		Model:        run.Model,
-		IssueRef:     run.IssueRef,
-		ParentRunID:  run.ParentRunID,
-		Remote:       run.Remote,
-		CreatedAt:    run.CreatedAt.UTC().Format(time.RFC3339),
-		UpdatedAt:    run.UpdatedAt.UTC().Format(time.RFC3339),
-		CurrentStage: pipeline.CurrentStage(pl, stages),
-		OutputsMode:  outputsMode,
-		DeliveryMode: run.DeliveryMode,
-		BaseSHA:      run.BaseSHA,
-		CandidateSHA: run.CandidateSHA,
-		CheckedSHA:   run.CheckedSHA,
-		ApprovedSHA:  run.ApprovedSHA,
-		DeliveredSHA: run.DeliveredSHA,
-		Warnings:     repo.Engine.StartWarnings(runID),
-		Stages:       make([]stageResponse, 0, len(stages)),
+		ID:                  run.ID,
+		Repo:                repo.ID(),
+		TemplateID:          run.TemplateID,
+		Status:              string(run.Status),
+		CWD:                 run.CWD,
+		RunDir:              run.RunDir,
+		Agent:               run.Agent,
+		Model:               run.Model,
+		IssueRef:            run.IssueRef,
+		ParentRunID:         run.ParentRunID,
+		Remote:              run.Remote,
+		CreatedAt:           run.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:           run.UpdatedAt.UTC().Format(time.RFC3339),
+		CurrentStage:        pipeline.CurrentStage(pl, stages),
+		OutputsMode:         outputsMode,
+		DeliveryMode:        run.DeliveryMode,
+		BaseSHA:             run.BaseSHA,
+		CandidateSHA:        run.CandidateSHA,
+		CheckedSHA:          run.CheckedSHA,
+		ApprovedSHA:         run.ApprovedSHA,
+		DeliveredSHA:        run.DeliveredSHA,
+		VerificationResults: verificationResults,
+		VerificationDiff:    verificationDiff,
+		Warnings:            repo.Engine.StartWarnings(runID),
+		Stages:              make([]stageResponse, 0, len(stages)),
 	}
 	for _, stage := range stages {
 		resp.Stages = append(resp.Stages, stageResponse{

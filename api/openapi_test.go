@@ -36,4 +36,15 @@ func TestOpenAPIDocumentsMultiRepo(t *testing.T) {
 			t.Fatalf("schema %s has no delivery_mode property", name)
 		}
 	}
+	run := doc.Components.Schemas["Run"]
+	for _, name := range []string{"verification_results", "verification_diff"} {
+		if _, ok := run.Properties[name]; !ok {
+			t.Fatalf("Run schema has no %s property", name)
+		}
+	}
+	for _, name := range []string{"VerificationResult", "VerificationDiff"} {
+		if _, ok := doc.Components.Schemas[name]; !ok {
+			t.Fatalf("schema %s missing", name)
+		}
+	}
 }

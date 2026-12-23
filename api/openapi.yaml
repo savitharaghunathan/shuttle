@@ -476,6 +476,11 @@ components:
         current_stage: { type: string }
         outputs_mode: { type: string }
         delivery_mode: { type: string, enum: [pr, branch, patch] }
+        verification_results:
+          type: array
+          items: { $ref: "#/components/schemas/VerificationResult" }
+        verification_diff:
+          $ref: "#/components/schemas/VerificationDiff"
         warnings:
           type: array
           items: { type: string }
@@ -483,6 +488,47 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Stage"
+    VerificationResult:
+      type: object
+      required: [run_id, check_name, phase, sha, command, outcome, duration_ms, log_path]
+      properties:
+        run_id: { type: string }
+        check_name: { type: string }
+        phase: { type: string, enum: [base, candidate] }
+        sha: { type: string }
+        command:
+          type: array
+          items: { type: string }
+        outcome: { type: string, enum: [passed, failed, timed_out, skipped, unavailable] }
+        classification: { type: string }
+        duration_ms: { type: integer }
+        exit_code: { type: integer, nullable: true }
+        log_path: { type: string }
+        detail: { type: string }
+    VerificationDiff:
+      type: object
+      required: [run_id, base_sha, candidate_sha, available, changed_paths, test_paths, protected_paths, changed_files, changed_lines, protected_violation, limits_exceeded]
+      properties:
+        run_id: { type: string }
+        base_sha: { type: string }
+        candidate_sha: { type: string }
+        available: { type: boolean }
+        detail: { type: string }
+        changed_paths:
+          type: array
+          items: { type: string }
+        test_paths:
+          type: array
+          items: { type: string }
+        protected_paths:
+          type: array
+          items: { type: string }
+        changed_files: { type: integer }
+        changed_lines: { type: integer }
+        max_changed_files: { type: integer }
+        max_diff_lines: { type: integer }
+        protected_violation: { type: boolean }
+        limits_exceeded: { type: boolean }
     RepoList:
       type: object
       required: [repos]

@@ -7,6 +7,21 @@ concurrency: 2
 default_timeout: 30m
 test:
   command: ["go", "test", "./..."]
+# Optional named checks replace test.command. Required failures and policy
+# violations block delivery; baseline comparison is opt-in.
+# verification:
+#   compare_base: true
+#   protected_paths: ["internal/auth/**"]
+#   max_changed_files: 200
+#   max_diff_lines: 20000
+#   checks:
+#     - name: unit
+#       command: ["go", "test", "./..."]
+#       policy: required
+#       timeout: 10m
+#     - name: lint
+#       command: ["golangci-lint", "run", "./..."]
+#       policy: optional
 open_pr:
   command: ["echo", "open_pr skipped: configure open_pr.command"]
 ship:

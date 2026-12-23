@@ -10,6 +10,20 @@ work_root: .shuttle
 delivery_mode: pr # pr (default), branch, or patch
 test:
   command: ["go", "test", "./..."]
+verification:
+  compare_base: true
+  allow_preexisting_failures: false
+  protected_paths: ["internal/auth/**"]
+  max_changed_files: 200
+  max_diff_lines: 20000
+  checks:
+    - name: unit
+      command: ["go", "test", "./..."]
+      policy: required
+      timeout: 10m
+    - name: lint
+      command: ["golangci-lint", "run", "./..."]
+      policy: optional
 open_pr:
   command: ["{{.ShuttleBin}}", "pr", "open", "--branch", "{{.Branch}}", "--issue", "{{.IssueRef}}"]
 # ate:   # uncomment for --remote; see the remote workers guide (remote-workers.md)
@@ -33,6 +47,8 @@ workers:
 Delivery defaults to pull request mode (`delivery_mode: pr`). Set `delivery_mode: branch` to retain the verified local branch, or `delivery_mode: patch` to export an applicable binary patch and metadata under `shuttle artifacts <run-id>`. Override the repo default for one run with `shuttle run --delivery branch|patch|pr`. Local modes do not push or invoke GitHub; the final publish stage is handled by Shuttle after checks and any approval gate.
 
 Imported repositories get a `test.command` only when Shuttle recognizes a Go, Node, or Python project marker. For an unrecognized project, configure a real command before unattended headless runs. A gated run with no command reports the test stage as skipped and waits for operator review; a headless run fails before publication. Older generated configs may contain `test.command: ["true"]`; Shuttle treats that legacy placeholder as skipped. Deliberate dry-run fixtures can set `test.allow_unverified: true` to permit a headless run to continue with an explicitly skipped check. This setting should not be used for production repositories.
+
+Named `verification.checks` replace `test.command` for the test stage. Each check has a name, an argv command, a required or optional policy (required by default), and an optional timeout. Without named checks, the legacy `test.command` runs as one required check named `test`. Set `compare_base: true` to run the same checks at the pinned base SHA and candidate; a required baseline result that cannot be produced blocks delivery. A candidate failure blocks by default, including when the baseline also failed; set `allow_preexisting_failures: true` only when the repository explicitly permits known failures. Protected path glob matches and changed-file/line caps are reported and block delivery. `shuttle status --json` and the API run detail include each phase's command, SHA, outcome, duration, exit status, and log path, plus the diff summary.
 
 Built-in agent presets: `claude`, `codex`, `opencode`, `cursor`. Add any other agent under `workers:` in `shuttle.yaml` and use `--agent <name>` — no code change required. List registered workers with `shuttle workers`. Also: `intake`, `shell`, `exec`, `manual`.
 
