@@ -929,7 +929,25 @@ func (e *Engine) Approve(runID, stageID, message string) error {
 				return fmt.Errorf("resolve candidate branch: %w", err)
 			}
 			if err := verifyCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
-				return fmt.Errorf("cannot approve changed candidate: %w", err)
+				reason := fmt.Sprintf("cannot approve changed candidate: %v", err)
+				run.CheckedSHA = ""
+				run.ApprovedSHA = ""
+				run.DeliveredSHA = ""
+				if err := e.Store.UpdateRunCommits(runID, run); err != nil {
+					return fmt.Errorf("invalidate stale candidate evidence: %w", err)
+				}
+				sr.Status = store.StageStatusFailed
+				sr.Summary = &reason
+				if err := e.Store.UpdateStage(sr); err != nil {
+					return err
+				}
+				if err := e.skipRemaining(runID); err != nil {
+					return err
+				}
+				if err := e.Store.UpdateRunStatus(runID, store.RunStatusFailed); err != nil {
+					return err
+				}
+				return errors.New(reason)
 			}
 			if run.CheckedSHA != run.CandidateSHA && !skippedTestStage(stages) {
 				return fmt.Errorf("cannot approve candidate %s: checked commit is %s", run.CandidateSHA, run.CheckedSHA)

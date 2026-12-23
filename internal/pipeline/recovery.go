@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/savitharaghunathan/shuttle/internal/issue"
 	"github.com/savitharaghunathan/shuttle/internal/store"
 )
 
@@ -176,6 +177,38 @@ func (e *Engine) ResumePrepare(ctx context.Context, runID string) error {
 		byID[sr.StageID] = sr
 	}
 
+	candidateDrifted := false
+	if run.CandidateSHA != "" {
+		branch, err := issue.ResolveBranch(run.IssueRef, run.ID, run.ParentRunID, func(id string) (string, string, string, error) {
+			parent, err := e.Store.GetRun(id)
+			if err != nil {
+				return "", "", "", err
+			}
+			return parent.IssueRef, parent.ID, parent.ParentRunID, nil
+		})
+		if err != nil {
+			return fmt.Errorf("resolve candidate branch on resume: %w", err)
+		}
+		remoteSHA, found, err := getRemoteBranchCommit(run.CWD, branch)
+		if err != nil {
+			return fmt.Errorf("check candidate branch on resume: %w", err)
+		}
+		if !found || remoteSHA != run.CandidateSHA {
+			candidateDrifted = true
+		} else if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+			candidateDrifted = true
+		}
+		if candidateDrifted {
+			run.CandidateSHA = ""
+			run.CheckedSHA = ""
+			run.ApprovedSHA = ""
+			run.DeliveredSHA = ""
+			if err := e.Store.UpdateRunCommits(runID, run); err != nil {
+				return fmt.Errorf("invalidate stale candidate evidence: %w", err)
+			}
+		}
+	}
+
 	// resume point: earliest stage (template order) in failed/cancelled/rejected,
 	// or skipped only when the run was cancelled and nothing else matched.
 	resumeIdx := -1
@@ -198,6 +231,15 @@ func (e *Engine) ResumePrepare(ctx context.Context, runID string) error {
 	}
 	if resumeIdx == -1 {
 		return fmt.Errorf("run %s has no stage to resume", shortRunID(runID))
+	}
+	if candidateDrifted {
+		resumeIdx = 0
+		for i, stage := range pl.Stages {
+			if stage.ID == "implement" {
+				resumeIdx = i
+				break
+			}
+		}
 	}
 
 	// stages to reset: resume point + all downstream (template order)

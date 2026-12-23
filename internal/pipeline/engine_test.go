@@ -388,8 +388,8 @@ func TestApprovalRejectsBranchMovedWhileBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Status != store.RunStatusBlocked || run.ApprovedSHA != "" {
-		t.Fatalf("status=%q approved=%q", run.Status, run.ApprovedSHA)
+	if run.Status != store.RunStatusFailed || run.CheckedSHA != "" || run.ApprovedSHA != "" || run.CandidateSHA == "" {
+		t.Fatalf("status=%q candidate=%q checked=%q approved=%q", run.Status, run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA)
 	}
 }
 

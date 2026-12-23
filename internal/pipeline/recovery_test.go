@@ -142,6 +142,107 @@ func TestResumeFromFailedStage(t *testing.T) {
 	}
 }
 
+func TestResumeAfterCandidateMovesInvalidatesEvidenceAndRestartsImplement(t *testing.T) {
+	dir := setupRepoWithOrigin(t, "shuttle/issue-42")
+	eng, _ := newTestEngine(t, nil)
+	eng.Cfg.Test.Command = []string{"echo", "tests"}
+	eng.Registry.Register("fake", &scriptedWorker{
+		seq: map[string][]worker.Result{
+			"implement": {{Status: worker.StatusSucceeded, Summary: "implemented"}},
+			"test":      {{Status: worker.StatusSucceeded, Summary: "tests passed"}},
+			"review": {
+				{Status: worker.StatusFailed, Summary: "review failed"},
+				{Status: worker.StatusSucceeded, Summary: "review passed"},
+			},
+		},
+		calls: map[string]int{},
+	})
+	pl := &Pipeline{ID: "sdlc", Stages: []Stage{
+		{ID: "implement", Worker: "fake"},
+		{ID: "test", Worker: "fake", DependsOn: []string{"implement"}},
+		{ID: "review", Worker: "fake", DependsOn: []string{"test"}},
+	}}
+	eng.TemplateLoader = func(string) (*Pipeline, error) { return pl, nil }
+	runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir, IssueRef: "acme/widget#42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	run, err := eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != store.RunStatusFailed || run.CandidateSHA == "" || run.CheckedSHA != run.CandidateSHA {
+		t.Fatalf("precondition status=%q candidate=%q checked=%q", run.Status, run.CandidateSHA, run.CheckedSHA)
+	}
+	advanceRemoteBranch(t, dir, "shuttle/issue-42")
+	if err := eng.ResumePrepare(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	run, err = eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.CandidateSHA != "" || run.CheckedSHA != "" || run.ApprovedSHA != "" || run.DeliveredSHA != "" {
+		t.Fatalf("stale evidence remained after drift: candidate=%q checked=%q approved=%q delivered=%q", run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA)
+	}
+	if stages := stageMap(t, eng, runID); stages["implement"].Status != store.StageStatusReady || stages["test"].Status != store.StageStatusPending {
+		t.Fatalf("resume did not restart implementation: implement=%q test=%q", stages["implement"].Status, stages["test"].Status)
+	}
+}
+
+func TestResumeAfterDirtyCandidateInvalidatesEvidenceAndRestartsImplement(t *testing.T) {
+	dir := setupRepoWithOrigin(t, "shuttle/issue-42")
+	eng, _ := newTestEngine(t, nil)
+	eng.Cfg.Test.Command = []string{"echo", "tests"}
+	eng.Registry.Register("fake", &scriptedWorker{
+		seq: map[string][]worker.Result{
+			"implement": {{Status: worker.StatusSucceeded, Summary: "implemented"}},
+			"test":      {{Status: worker.StatusSucceeded, Summary: "tests passed"}},
+			"review":    {{Status: worker.StatusFailed, Summary: "review failed"}},
+		},
+		calls: map[string]int{},
+	})
+	pl := &Pipeline{ID: "sdlc", Stages: []Stage{
+		{ID: "implement", Worker: "fake"},
+		{ID: "test", Worker: "fake", DependsOn: []string{"implement"}},
+		{ID: "review", Worker: "fake", DependsOn: []string{"test"}},
+	}}
+	eng.TemplateLoader = func(string) (*Pipeline, error) { return pl, nil }
+	runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir, IssueRef: "acme/widget#42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	run, err := eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.CandidateSHA == "" || run.CheckedSHA != run.CandidateSHA {
+		t.Fatalf("precondition candidate=%q checked=%q", run.CandidateSHA, run.CheckedSHA)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "uncommitted.txt"), []byte("dirty"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.ResumePrepare(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	run, err = eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.CandidateSHA != "" || run.CheckedSHA != "" {
+		t.Fatalf("stale evidence remained after dirty checkout: candidate=%q checked=%q", run.CandidateSHA, run.CheckedSHA)
+	}
+	if stages := stageMap(t, eng, runID); stages["implement"].Status != store.StageStatusReady {
+		t.Fatalf("implement stage=%q want ready after dirty checkout", stages["implement"].Status)
+	}
+}
+
 func TestResumeAfterReject(t *testing.T) {
 	eng, dir := newTestEngine(t, map[string]worker.Result{
 		"a": {Status: worker.StatusSucceeded, Summary: "a ok"},
