@@ -25,7 +25,7 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if cfg.Concurrency != 2 {
 		t.Fatalf("Concurrency=%d want 2", cfg.Concurrency)
 	}
-	if len(cfg.Test.Command) < 2 || cfg.Test.Command[0] != "go" {
+	if len(cfg.Test.Command) != 0 {
 		t.Fatalf("Test.Command=%v", cfg.Test.Command)
 	}
 	wantOpenPR := []string{

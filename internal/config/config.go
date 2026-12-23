@@ -100,9 +100,6 @@ func applyDefaults(raw *fileConfig) *Config {
 	if cfg.DefaultTimeout == 0 {
 		cfg.DefaultTimeout = 30 * time.Minute
 	}
-	if len(cfg.Test.Command) == 0 {
-		cfg.Test.Command = []string{"go", "test", "./..."}
-	}
 	if len(cfg.OpenPR.Command) == 0 {
 		cfg.OpenPR.Command = []string{
 			"{{.ShuttleBin}}", "pr", "open",

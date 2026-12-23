@@ -39,3 +39,21 @@ func TestWriteShuttleYAMLIfAbsentSetsOpenPRCommand(t *testing.T) {
 		t.Fatalf("ReadOnlyWorker=%q DefaultWorker=%q want both cursor", cfg.ReadOnlyWorker, cfg.DefaultWorker)
 	}
 }
+
+func TestWriteShuttleYAMLLeavesUndetectedTestCommandEmpty(t *testing.T) {
+	dir := t.TempDir()
+	if err := WriteShuttleYAMLIfAbsent(dir, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "shuttle.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg scaffoldConfig
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Test.Command) != 0 {
+		t.Fatalf("test.command=%v, want empty", cfg.Test.Command)
+	}
+}

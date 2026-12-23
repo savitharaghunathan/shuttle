@@ -517,6 +517,20 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			}
 			return true, nil
 		}
+		if sid == "test" && len(renderedCmd) == 0 {
+			msg := "verification skipped: test.command is not configured; set test.command in shuttle.yaml"
+			if strings.HasSuffix(run.TemplateID, "-headless") {
+				return e.failStage(runID, sr, "required verification is not configured; set test.command in shuttle.yaml before a headless run")
+			}
+			sr.Status = store.StageStatusSkipped
+			sr.Summary = &msg
+			if err := e.Store.UpdateStage(sr); err != nil {
+				return false, err
+			}
+			e.progressf("! stage test skipped: configure test.command in shuttle.yaml\n")
+			dispatched++
+			continue
+		}
 
 		w, ok := e.Registry.Get(sr.Worker)
 		if !ok {

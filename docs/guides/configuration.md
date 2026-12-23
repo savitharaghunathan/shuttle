@@ -28,6 +28,8 @@ workers:
 
 `--agent` and `--model` on `shuttle run` override the default worker for standard agent stages and are passed into preset arg templates (`{{.Prompt}}`, `{{.Model}}`). SDLC read-only stages (`plan`, `design`, `review`) use `readonly_worker` (falls back to `default_worker` when unset) and ignore `--agent`; `implement` uses `--agent`. `--yolo` is stripped from readonly stage argv. If `--model` is unset, empty template args are dropped so the CLI is not passed blank flags.
 
+Imported repositories get a `test.command` only when Shuttle recognizes a Go, Node, or Python project marker. For an unrecognized project, configure a real command before unattended headless runs. A gated run with no command reports the test stage as skipped and waits for operator review; a headless run fails before publication. Older generated configs may contain `test.command: ["true"]`; replace that placeholder with the project's real check, or use an explicit `true` only in a deliberate dry-run fixture. An empty command is reported as skipped, never passed.
+
 Built-in agent presets: `claude`, `codex`, `opencode`, `cursor`. Add any other agent under `workers:` in `shuttle.yaml` and use `--agent <name>` — no code change required. List registered workers with `shuttle workers`. Also: `intake`, `shell`, `exec`, `manual`.
 
 Sharp edge: repo-mutating presets such as `cursor` with `--yolo` should not be used for SDLC read-only stages. The embedded templates mark those stages `readonly: true`; if a local pipeline overlay sets `worker: cursor` on them, that overlay is choosing to give the agent write access.

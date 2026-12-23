@@ -99,6 +99,43 @@ func TestFailRunPersistsDriverCause(t *testing.T) {
 	}
 }
 
+func TestUnconfiguredTestIsSkippedForGatedRunAndFailsHeadlessRun(t *testing.T) {
+	for _, tc := range []struct {
+		template string
+		want     store.StageStatus
+	}{
+		{template: "pr-factory", want: store.StageStatusSkipped},
+		{template: "pr-factory-headless", want: store.StageStatusFailed},
+	} {
+		t.Run(tc.template, func(t *testing.T) {
+			eng, dir := newTestEngine(t, nil)
+			eng.Cfg.Test.Command = nil
+			pl := &Pipeline{ID: tc.template, Stages: []Stage{{ID: "test", Worker: "shell"}}}
+			runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: tc.template, Pipeline: pl, CWD: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+				t.Fatal(err)
+			}
+			run, err := eng.Store.GetRun(runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stage := stageMap(t, eng, runID)["test"]
+			if stage.Status != tc.want {
+				t.Fatalf("test status=%q want %q", stage.Status, tc.want)
+			}
+			if stage.Summary == nil || !strings.Contains(*stage.Summary, "test.command") {
+				t.Fatalf("test summary=%v", stage.Summary)
+			}
+			if tc.want == store.StageStatusFailed && run.Status != store.RunStatusFailed {
+				t.Fatalf("run status=%q want failed", run.Status)
+			}
+		})
+	}
+}
+
 // Step 1 + 2: linear pipeline with three stages, all succeed via FakeWorker.
 func TestLinearSuccess(t *testing.T) {
 	eng, dir := newTestEngine(t, map[string]worker.Result{
