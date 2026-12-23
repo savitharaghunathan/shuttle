@@ -23,17 +23,18 @@ import (
 var originRemoteURL = repo.OriginRemoteURL
 
 type StartParams struct {
-	TemplateID  string
-	Pipeline    *Pipeline
-	CWD         string
-	SpecPath    string
-	SpecContent string
-	Agent       string
-	Model       string
-	IssueRef    string
-	ParentRunID string
-	Remote      bool
-	BaseSHA     string
+	TemplateID   string
+	Pipeline     *Pipeline
+	CWD          string
+	SpecPath     string
+	SpecContent  string
+	Agent        string
+	Model        string
+	IssueRef     string
+	ParentRunID  string
+	Remote       bool
+	BaseSHA      string
+	WorkspaceSHA string
 }
 
 type Engine struct {
@@ -41,6 +42,7 @@ type Engine struct {
 	Registry       *worker.Registry
 	RemoteRegistry *worker.Registry
 	Cfg            *config.Config
+	Worktrees      *WorktreeManager
 
 	// TemplateLoader resolves a template ID to its Pipeline definition.
 	// Set by the CLI layer to templates.Get to avoid import cycles.
@@ -82,6 +84,7 @@ func NewEngine(s *store.Store, reg *worker.Registry, cfg *config.Config) *Engine
 		Store:        s,
 		Registry:     reg,
 		Cfg:          cfg,
+		Worktrees:    NewWorktreeManager(),
 		RetryBackoff: 2 * time.Second,
 		pipelines:    make(map[string]*Pipeline),
 		specPaths:    make(map[string]string),
@@ -150,6 +153,12 @@ func (e *Engine) EnsurePipeline(runID string) error {
 }
 
 func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
+	if e.Cfg != nil && e.Cfg.LocalSandbox {
+		caps := worker.LocalSandbox()
+		if !caps.FilesystemReadOnly || !caps.RunDirWritable {
+			return "", fmt.Errorf("local sandbox was required but is unavailable (%s)", caps.Backend)
+		}
+	}
 	if err := Validate(p.Pipeline); err != nil {
 		return "", fmt.Errorf("validate pipeline: %w", err)
 	}
@@ -169,21 +178,6 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 	}
 
 	runID := uuid.New().String()
-
-	runDir, err := artifact.InitRun(e.Cfg.WorkRoot, runID)
-	if err != nil {
-		return "", fmt.Errorf("init run workspace: %w", err)
-	}
-
-	if p.SpecPath != "" {
-		if err := artifact.CopySpec(runDir, p.SpecPath); err != nil {
-			return "", fmt.Errorf("copy spec: %w", err)
-		}
-	} else if p.SpecContent != "" {
-		if err := artifact.WriteSpec(runDir, []byte(p.SpecContent)); err != nil {
-			return "", fmt.Errorf("write spec: %w", err)
-		}
-	}
 
 	// Resolve pipeline defaults and the resolved agent before persisting the run.
 	pl := e.applyDefaults(p.Pipeline, p.Agent)
@@ -209,12 +203,31 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 	if resolvedAgent == "" {
 		resolvedAgent = e.Cfg.DefaultWorker
 	}
+	repoPath, err := filepath.Abs(p.CWD)
+	if err != nil {
+		return "", fmt.Errorf("resolve repository path: %w", err)
+	}
+	gitBacked := isGitRepo(repoPath)
 	baseSHA := p.BaseSHA
-	if baseSHA == "" && isGitRepo(p.CWD) {
-		baseSHA, err = getHeadCommit(p.CWD)
+	if baseSHA == "" && gitBacked {
+		baseSHA, err = getHeadCommit(repoPath)
 		if err != nil {
 			return "", fmt.Errorf("read base commit: %w", err)
 		}
+	}
+	targetBranch := ""
+	targetBranch, branchErr := issue.ResolveBranch(p.IssueRef, runID, p.ParentRunID, func(id string) (string, string, string, error) {
+		parent, err := e.Store.GetRun(id)
+		if err != nil {
+			return "", "", "", err
+		}
+		return parent.IssueRef, parent.ID, parent.ParentRunID, nil
+	})
+	if branchErr != nil {
+		if gitBacked {
+			return "", fmt.Errorf("resolve target branch: %w", branchErr)
+		}
+		targetBranch = ""
 	}
 
 	// Validate parent run exists (if provided) before creating the new run.
@@ -228,14 +241,54 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if branch, err := issue.ResolveBranch(p.IssueRef, runID, p.ParentRunID, func(id string) (string, string, string, error) {
-		pr, err := e.Store.GetRun(id)
-		if err != nil {
-			return "", "", "", err
+	if targetBranch != "" {
+		startWarnings = append(startWarnings, gitPreflight(repoPath, targetBranch)...)
+	}
+
+	workRoot := e.Cfg.WorkRoot
+	if !filepath.IsAbs(workRoot) {
+		workRoot = filepath.Join(repoPath, workRoot)
+	}
+	workRoot, err = filepath.Abs(workRoot)
+	if err != nil {
+		return "", fmt.Errorf("resolve work root: %w", err)
+	}
+	runDir, err := artifact.InitRun(workRoot, runID)
+	if err != nil {
+		return "", fmt.Errorf("init run workspace: %w", err)
+	}
+	cleanupRunDir := func() { _ = os.RemoveAll(runDir) }
+	if p.SpecPath != "" {
+		if err := artifact.CopySpec(runDir, p.SpecPath); err != nil {
+			cleanupRunDir()
+			return "", fmt.Errorf("copy spec: %w", err)
 		}
-		return pr.IssueRef, pr.ID, pr.ParentRunID, nil
-	}); err == nil {
-		startWarnings = append(startWarnings, gitPreflight(p.CWD, branch)...)
+	} else if p.SpecContent != "" {
+		if err := artifact.WriteSpec(runDir, []byte(p.SpecContent)); err != nil {
+			cleanupRunDir()
+			return "", fmt.Errorf("write spec: %w", err)
+		}
+	}
+
+	worktreePath := ""
+	reservedBranch := ""
+	workerCWD := repoPath
+	if gitBacked {
+		worktreePath = filepath.Join(workRoot, "worktrees", runID)
+		reservedBranch = targetBranch
+		manager := e.Worktrees
+		if manager == nil {
+			manager = NewWorktreeManager()
+		}
+		workspaceSHA := p.WorkspaceSHA
+		if workspaceSHA == "" {
+			workspaceSHA = baseSHA
+		}
+		if err := manager.Add(ctx, repoPath, worktreePath, workspaceSHA); err != nil {
+			cleanupRunDir()
+			return "", fmt.Errorf("create isolated run worktree at %s: %w", workspaceSHA, err)
+		}
+		workerCWD = worktreePath
 	}
 
 	var stageRuns []store.StageRun
@@ -270,9 +323,18 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 
 	if err := e.Store.CreateRunAndStageRuns(store.Run{
 		ID: runID, TemplateID: p.TemplateID, Status: store.RunStatusRunning,
-		CWD: p.CWD, RunDir: runDir, Agent: resolvedAgent, Model: p.Model,
+		CWD: workerCWD, RepoPath: repoPath, WorktreePath: worktreePath, ReservedBranch: reservedBranch,
+		RunDir: runDir, Agent: resolvedAgent, Model: p.Model,
 		IssueRef: p.IssueRef, ParentRunID: p.ParentRunID, Remote: p.Remote, BaseSHA: baseSHA,
 	}, stageRuns); err != nil {
+		if worktreePath != "" {
+			manager := e.Worktrees
+			if manager == nil {
+				manager = NewWorktreeManager()
+			}
+			_ = manager.Remove(ctx, repoPath, worktreePath)
+		}
+		cleanupRunDir()
 		return "", err
 	}
 
@@ -648,6 +710,8 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			Agent:    opts.Agent,
 			Model:    opts.Model,
 			ReadOnly: stageDef != nil && stageDef.ReadOnly,
+			Sandbox:  e.Cfg != nil && e.Cfg.LocalSandbox,
+			Network:  stageDef != nil && stageDef.Network,
 			Output:   e.Progress,
 			LogPath:  filepath.Join(run.RunDir, "logs", sid+".log"),
 			Env:      shuttleStageEnv(run.RunDir, sid, branch),

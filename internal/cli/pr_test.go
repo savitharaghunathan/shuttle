@@ -15,6 +15,7 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/savitharaghunathan/shuttle/internal/pipeline"
 )
 
 func TestPROpenExistingPRSkipsCreate(t *testing.T) {
@@ -83,6 +84,29 @@ func TestPROpenCreatesWhenNoExistingPR(t *testing.T) {
 	}
 	if got := out.String(); !strings.Contains(got, "pr: https://github.com/acme/widget/pull/12\nverified-head: ") {
 		t.Fatalf("out=%q", got)
+	}
+}
+
+func TestPROpenVerifiesCandidateFromLinkedWorktree(t *testing.T) {
+	dir := t.TempDir()
+	initRepoWithOriginURL(t, dir, "https://github.com/acme/widget.git")
+	baseSHA, err := currentGitHEAD(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worktreePath := filepath.Join(t.TempDir(), "pr-worktree")
+	if err := pipeline.NewWorktreeManager().Add(context.Background(), dir, worktreePath, baseSHA); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeGHRunner{replies: []ghReply{{out: `[]`}, {out: "https://github.com/acme/widget/pull/42\n"}}}
+	var out, errOut bytes.Buffer
+	cmd := newPROpenCommand(&out, &errOut, runner)
+	cmd.SetArgs([]string{"--branch", "shuttle/issue-42", "--cwd", worktreePath})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "verified-head: "+baseSHA) {
+		t.Fatalf("output=%q missing verified worktree SHA %s", out.String(), baseSHA)
 	}
 }
 
@@ -190,21 +214,22 @@ func (f fixedGHRunner) Run(context.Context, string, ...string) ([]byte, error) {
 func (f *fakeGHRunner) Run(_ context.Context, cwd string, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, append([]string(nil), args...))
 	if len(args) >= 2 && args[0] == "pr" && args[1] == "view" {
-		repository, err := gogit.PlainOpen(cwd)
+		head, err := currentGitHEAD(cwd)
 		if err != nil {
 			return nil, err
 		}
-		head, err := repository.Head()
-		if err != nil {
-			return nil, err
-		}
-		return []byte(fmt.Sprintf(`{"headRefOid":%q}`, head.Hash().String())), nil
+		return []byte(fmt.Sprintf(`{"headRefOid":%q}`, head)), nil
 	}
 	if len(f.calls) > len(f.replies) {
 		return nil, errors.New("unexpected gh call")
 	}
 	reply := f.replies[len(f.calls)-1]
 	return []byte(reply.out), reply.err
+}
+
+func currentGitHEAD(cwd string) (string, error) {
+	output, err := gitWorktreeOutput(context.Background(), cwd, "rev-parse", "--verify", "HEAD")
+	return strings.TrimSpace(string(output)), err
 }
 
 func initRepoWithOriginURL(t *testing.T, dir, originURL string) {

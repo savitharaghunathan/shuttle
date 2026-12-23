@@ -1,17 +1,14 @@
 package pipeline
 
 import (
+	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
-
-	gogit "github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing"
 )
 
 var (
 	isGitRepo = func(cwd string) bool {
-		_, err := gogit.PlainOpen(cwd)
+		_, err := runGitWorktreeCommand(context.Background(), cwd, "rev-parse", "--git-dir")
 		return err == nil
 	}
 	verifyRemoteBranch      = VerifyRemoteBranch
@@ -29,84 +26,69 @@ func VerifyRemoteBranch(cwd, branch string) (bool, error) {
 }
 
 func remoteBranchCommit(cwd, branch string) (string, bool, error) {
-	r, err := gogit.PlainOpen(cwd)
+	remoteOutput, err := runGitWorktreeCommand(context.Background(), cwd, "remote")
 	if err != nil {
-		return "", false, fmt.Errorf("open git repo: %w", err)
+		return "", false, fmt.Errorf("list git remotes: %w", err)
 	}
-
-	remote, err := r.Remote("origin")
-	if err != nil {
-		remotes, remotesErr := r.Remotes()
-		if remotesErr != nil {
-			return "", false, fmt.Errorf("list remotes: %w", remotesErr)
-		}
-		if len(remotes) == 0 {
-			return "", false, fmt.Errorf("no git remotes configured")
-		}
-		remote = remotes[0]
+	remotes := strings.Fields(string(remoteOutput))
+	if len(remotes) == 0 {
+		return "", false, fmt.Errorf("no git remotes configured")
 	}
-
-	refs, err := remote.List(&gogit.ListOptions{})
-	if err != nil {
-		return "", false, fmt.Errorf("list remote refs for %s: %w", remote.Config().Name, err)
-	}
-
-	target := plumbing.NewBranchReferenceName(branch)
-	for _, ref := range refs {
-		if ref.Name() == target {
-			return ref.Hash().String(), true, nil
+	remote := remotes[0]
+	for _, candidate := range remotes {
+		if candidate == "origin" {
+			remote = candidate
+			break
 		}
 	}
-	return "", false, nil
+	refs, err := runGitWorktreeCommand(context.Background(), cwd, "ls-remote", remote, "refs/heads/"+branch)
+	if err != nil {
+		return "", false, fmt.Errorf("list remote refs for %s: %w", remote, err)
+	}
+	fields := strings.Fields(string(refs))
+	if len(fields) == 0 {
+		return "", false, nil
+	}
+	if len(fields) < 2 || fields[1] != "refs/heads/"+branch {
+		return "", false, fmt.Errorf("unexpected remote ref output for %s: %q", branch, string(refs))
+	}
+	return fields[0], true, nil
 }
 
 func checkoutVerifiedCandidate(cwd, branch, candidate string) error {
-	r, err := gogit.PlainOpen(cwd)
-	if err != nil {
-		return fmt.Errorf("open candidate checkout: %w", err)
-	}
-	w, err := r.Worktree()
-	if err != nil {
-		return fmt.Errorf("open candidate worktree: %w", err)
-	}
-	status, err := w.Status()
+	status, err := runGitWorktreeCommand(context.Background(), cwd, "status", "--porcelain=v1", "--untracked-files=all")
 	if err != nil {
 		return fmt.Errorf("inspect candidate worktree: %w", err)
 	}
-	for path, fileStatus := range status {
-		clean := fileStatus.Staging == gogit.Unmodified && fileStatus.Worktree == gogit.Unmodified
-		if clean {
+	for _, line := range strings.Split(strings.TrimSuffix(string(status), "\n"), "\n") {
+		if line == "" || strings.HasPrefix(line, "  ") {
 			continue
 		}
-		rel := filepath.ToSlash(path)
-		if strings.HasPrefix(rel, ".shuttle/") && fileStatus.Staging == gogit.Untracked && fileStatus.Worktree == gogit.Untracked {
+		path := strings.TrimSpace(line[3:])
+		if strings.HasPrefix(line, "??") && strings.HasPrefix(path, ".shuttle/") {
 			continue
 		}
 		return fmt.Errorf("candidate worktree is dirty at %s; commit or discard changes before verification", path)
 	}
-	if err := w.Checkout(&gogit.CheckoutOptions{Hash: plumbing.NewHash(candidate)}); err != nil {
+	if _, err := runGitWorktreeCommand(context.Background(), cwd, "checkout", "--detach", candidate); err != nil {
 		return fmt.Errorf("checkout candidate %s: %w", candidate, err)
 	}
-	head, err := r.Head()
+	head, err := currentHeadCommit(cwd)
 	if err != nil {
 		return fmt.Errorf("read candidate HEAD: %w", err)
 	}
-	if head.Hash().String() != candidate {
-		return fmt.Errorf("candidate checkout is %s, expected %s for branch %s", head.Hash(), candidate, branch)
+	if head != candidate {
+		return fmt.Errorf("candidate checkout is %s, expected %s for branch %s", head, candidate, branch)
 	}
 	return nil
 }
 
 func currentHeadCommit(cwd string) (string, error) {
-	r, err := gogit.PlainOpen(cwd)
+	head, err := runGitWorktreeCommand(context.Background(), cwd, "rev-parse", "--verify", "HEAD")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read git HEAD: %w", err)
 	}
-	head, err := r.Head()
-	if err != nil {
-		return "", err
-	}
-	return head.Hash().String(), nil
+	return strings.TrimSpace(string(head)), nil
 }
 
 func verifyCandidateCheckout(cwd, branch, expected string) error {

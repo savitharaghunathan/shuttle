@@ -45,6 +45,10 @@ func newTestEngine(t *testing.T, results map[string]worker.Result) (*Engine, str
 	return eng, dir
 }
 
+func noOpWorktreeManager() *WorktreeManager {
+	return newWorktreeManager(func(context.Context, string, ...string) ([]byte, error) { return nil, nil })
+}
+
 func stageMap(t *testing.T, eng *Engine, runID string) map[string]store.StageRun {
 	t.Helper()
 	stages, err := eng.Store.GetStageRuns(runID)
@@ -74,6 +78,97 @@ func TestStartRunRejectsMissingWorkerBeforePersistingRun(t *testing.T) {
 	}
 	if len(runs) != 0 {
 		t.Fatalf("persisted %d runs after rejected start", len(runs))
+	}
+}
+
+func TestStartRunCreatesIsolatedWorktreeWithoutChangingRegisteredCheckout(t *testing.T) {
+	dir := setupRepoWithOrigin(t, "shuttle/issue-42")
+	userFile := filepath.Join(dir, "user-uncommitted.txt")
+	if err := os.WriteFile(userFile, []byte("keep this"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	eng, _ := newTestEngine(t, map[string]worker.Result{"implement": {Status: worker.StatusSucceeded, Summary: "ready"}})
+	eng.Cfg.WorkRoot = filepath.Join(dir, ".shuttle")
+	pl := &Pipeline{ID: "isolated", Stages: []Stage{{ID: "implement", Worker: "fake"}}}
+	runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir, IssueRef: "acme/widget#42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.CWD == dir || run.CWD != run.WorktreePath || run.RepoPath != dir {
+		t.Fatalf("workspace paths: cwd=%q worktree=%q repo=%q", run.CWD, run.WorktreePath, run.RepoPath)
+	}
+	if _, err := os.Stat(run.WorktreePath); err != nil {
+		t.Fatalf("worktree missing: %v", err)
+	}
+	if got, err := os.ReadFile(userFile); err != nil || string(got) != "keep this" {
+		t.Fatalf("registered checkout file=%q err=%v", got, err)
+	}
+	if head, err := currentHeadCommit(run.CWD); err != nil || head != run.BaseSHA {
+		t.Fatalf("worktree HEAD=%q err=%v, base=%s", head, err, run.BaseSHA)
+	}
+	if status, err := runGitWorktreeCommand(context.Background(), run.CWD, "status", "--porcelain"); err != nil || strings.TrimSpace(string(status)) != "" {
+		t.Fatalf("new worktree status=%q err=%v; want clean", status, err)
+	}
+}
+
+func TestStartRunRejectsReservedTargetBranch(t *testing.T) {
+	dir := setupRepoWithOrigin(t, "shuttle/issue-42")
+	eng, _ := newTestEngine(t, map[string]worker.Result{"implement": {Status: worker.StatusSucceeded}})
+	eng.Cfg.WorkRoot = filepath.Join(dir, ".shuttle")
+	pl := &Pipeline{ID: "reserved", Stages: []Stage{{ID: "implement", Worker: "fake"}}}
+	firstID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir, IssueRef: "acme/widget#42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir, IssueRef: "acme/widget#42"})
+	if err == nil || !strings.Contains(err.Error(), firstID) || !strings.Contains(err.Error(), "reserved by run") {
+		t.Fatalf("second StartRun() error=%v, want actionable reservation conflict for %s", err, firstID)
+	}
+	runs, err := eng.Store.ListRuns(store.ListRunsOpts{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].ID != firstID {
+		t.Fatalf("runs=%v, want only owner %s", runs, firstID)
+	}
+}
+
+func TestDifferentIssuesReceiveIndependentWorktrees(t *testing.T) {
+	dir := setupRepoWithOrigin(t, "main")
+	eng, _ := newTestEngine(t, map[string]worker.Result{"implement": {Status: worker.StatusSucceeded}})
+	firstPipeline := &Pipeline{ID: "independent-a", Stages: []Stage{{ID: "implement", Worker: "fake"}}}
+	secondPipeline := &Pipeline{ID: "independent-b", Stages: []Stage{{ID: "implement", Worker: "fake"}}}
+	firstID, err := eng.StartRun(context.Background(), StartParams{TemplateID: firstPipeline.ID, Pipeline: firstPipeline, CWD: dir, IssueRef: "acme/widget#42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondID, err := eng.StartRun(context.Background(), StartParams{TemplateID: secondPipeline.ID, Pipeline: secondPipeline, CWD: dir, IssueRef: "acme/widget#43"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := eng.Store.GetRun(firstID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := eng.Store.GetRun(secondID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.WorktreePath == second.WorktreePath || first.CWD == second.CWD {
+		t.Fatalf("runs share workspace: first=%q second=%q", first.CWD, second.CWD)
+	}
+	if err := os.WriteFile(filepath.Join(first.CWD, "private-change.txt"), []byte("issue 42"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(second.CWD, "private-change.txt")); !os.IsNotExist(err) {
+		t.Fatalf("issue 43 saw issue 42's workspace file: stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "private-change.txt")); !os.IsNotExist(err) {
+		t.Fatalf("registered checkout saw worktree file: stat err=%v", err)
 	}
 }
 
@@ -1365,6 +1460,7 @@ func TestImplementFailsWhenExpectedRemoteBranchMissing(t *testing.T) {
 		"implement": {Status: worker.StatusSucceeded, Summary: "impl ok"},
 	})
 	eng.Cfg.Concurrency = 1
+	eng.Worktrees = noOpWorktreeManager()
 	var progress bytes.Buffer
 	eng.Progress = &progress
 
@@ -1421,6 +1517,7 @@ func TestImplementSucceedsWithWarningWhenRemoteBranchCheckErrors(t *testing.T) {
 		"implement": {Status: worker.StatusSucceeded, Summary: "impl ok"},
 	})
 	eng.Cfg.Concurrency = 1
+	eng.Worktrees = noOpWorktreeManager()
 	var progress bytes.Buffer
 	eng.Progress = &progress
 
@@ -1476,6 +1573,7 @@ func TestImplementSucceedsWhenExpectedRemoteBranchPresent(t *testing.T) {
 		"implement": {Status: worker.StatusSucceeded, Summary: "impl ok"},
 	})
 	eng.Cfg.Concurrency = 1
+	eng.Worktrees = noOpWorktreeManager()
 
 	origIsGitRepo := isGitRepo
 	origGetRemoteBranchCommit := getRemoteBranchCommit
@@ -1525,6 +1623,7 @@ func TestImplementFinalizeFailSkipsBranchCompliance(t *testing.T) {
 		"implement": {Status: worker.StatusSucceeded, Summary: ""},
 	})
 	eng.Cfg.Concurrency = 1
+	eng.Worktrees = noOpWorktreeManager()
 
 	origIsGitRepo := isGitRepo
 	origVerifyRemoteBranch := verifyRemoteBranch

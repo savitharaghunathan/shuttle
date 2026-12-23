@@ -245,7 +245,7 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request) {
 		Remote:      req.Remote,
 	})
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		writeError(w, httpStatusForError(err), err)
 		return
 	}
 	wait := parseWait(r.URL.Query())
@@ -808,6 +808,10 @@ func httpStatusForError(err error) int {
 	case errors.Is(err, sql.ErrNoRows), errors.Is(err, store.ErrRunIDNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, store.ErrRunIDAmbiguous):
+		return http.StatusConflict
+	}
+	var reservationConflict *store.BranchReservationConflictError
+	if errors.As(err, &reservationConflict) {
 		return http.StatusConflict
 	}
 	return http.StatusBadRequest
