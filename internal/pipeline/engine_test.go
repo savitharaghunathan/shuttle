@@ -298,8 +298,8 @@ func TestCustomDeliveryWorkerDoesNotClaimDeliveredSHA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.ApprovedSHA != run.CandidateSHA || run.DeliveredSHA != "" {
-		t.Fatalf("candidate=%q checked=%q approved=%q delivered=%q", run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA)
+	if run.Status != store.RunStatusFailed || run.ApprovedSHA != run.CandidateSHA || run.DeliveredSHA != "" {
+		t.Fatalf("status=%q candidate=%q checked=%q approved=%q delivered=%q", run.Status, run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA)
 	}
 }
 
@@ -352,8 +352,8 @@ func TestSkippedCheckIsNotRecordedAsCheckedCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.CheckedSHA != "" || run.ApprovedSHA != run.CandidateSHA || run.DeliveredSHA != "" {
-		t.Fatalf("candidate=%q checked=%q approved=%q delivered=%q", run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA)
+	if run.Status != store.RunStatusFailed || run.CheckedSHA != "" || run.ApprovedSHA != run.CandidateSHA || run.DeliveredSHA != "" {
+		t.Fatalf("status=%q candidate=%q checked=%q approved=%q delivered=%q", run.Status, run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA)
 	}
 }
 

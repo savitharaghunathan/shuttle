@@ -734,6 +734,8 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 					return false, err
 				}
 			}
+			localDryRun := len(renderedCmd) == 1 && renderedCmd[0] == "true"
+			requiresVerifiedHead := sid == "open_pr" || (sid == "ship" && (stageDef == nil || (!config.IsNonProductionShipCommand(renderedCmd) && !localDryRun)))
 			if (sid == "ship" || sid == "open_pr") && run.CandidateSHA != "" {
 				if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
 					return e.failStage(runID, sr, "candidate changed during publication: "+err.Error())
@@ -746,6 +748,8 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 					if err := e.Store.UpdateRunCommits(runID, run); err != nil {
 						return false, err
 					}
+				} else if requiresVerifiedHead {
+					return e.failStage(runID, sr, "delivery completed without verified pull request head evidence")
 				}
 			}
 			if sid == "test" && run.CandidateSHA != "" {

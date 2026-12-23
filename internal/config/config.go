@@ -136,7 +136,7 @@ var nonProductionShipCommands = [][]string{
 }
 
 // IsNonProductionShipCommand reports whether the provided command matches
-// known non-production (echo) ship command stubs used in defaults/scaffold.
+// known non-production (echo) ship command stubs used in defaults/scaffolds.
 func IsNonProductionShipCommand(cmd []string) bool {
 	for _, stub := range nonProductionShipCommands {
 		if slices.Equal(cmd, stub) {
