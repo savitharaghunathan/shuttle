@@ -148,6 +148,11 @@ func chdir(t *testing.T, dir string) {
 	if err := os.Chdir(dir); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := os.Stat(filepath.Join(dir, "shuttle.yaml")); os.IsNotExist(err) {
+		if err := os.WriteFile(filepath.Join(dir, "shuttle.yaml"), []byte("allow_unrestricted: true\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Cleanup(func() {
 		if err := os.Chdir(old); err != nil {
 			t.Fatal(err)

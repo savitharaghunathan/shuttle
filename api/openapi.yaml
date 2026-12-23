@@ -415,6 +415,10 @@ components:
         issue_url: { type: string }
         headless: { type: boolean }
         remote: { type: boolean }
+        delivery_mode:
+          type: string
+          enum: [pr, branch, patch]
+          description: Per-run override; otherwise the repository delivery_mode default is used.
         auto_import:
           type: boolean
           description: >
@@ -471,6 +475,7 @@ components:
         updated_at: { type: string, format: date-time }
         current_stage: { type: string }
         outputs_mode: { type: string }
+        delivery_mode: { type: string, enum: [pr, branch, patch] }
         warnings:
           type: array
           items: { type: string }
@@ -509,6 +514,7 @@ components:
         wall_duration: { type: integer }
         current_stage: { type: string }
         outputs_mode: { type: string }
+        delivery_mode: { type: string, enum: [pr, branch, patch] }
     ArtifactList:
       type: object
       required: [artifacts]

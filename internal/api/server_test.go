@@ -146,6 +146,19 @@ func (e *recoveryTestEnv) createRun(body string) (id, status string) {
 
 func TestCreateRunAndGetStatus(t *testing.T) {
 	dir := t.TempDir()
+	for _, args := range [][]string{{"init", dir}, {"-C", dir, "config", "user.name", "Shuttle Test"}, {"-C", dir, "config", "user.email", "shuttle@example.invalid"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("test\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"-C", dir, "add", "README.md"}, {"-C", dir, "commit", "-m", "base"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
 	s, err := store.Open(filepath.Join(dir, "shuttle.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -177,7 +190,7 @@ func TestCreateRunAndGetStatus(t *testing.T) {
 		PipelineIDs: []string{"demo"},
 	})
 
-	body := bytes.NewBufferString(`{"template_id":"demo"}`)
+	body := bytes.NewBufferString(`{"template_id":"demo","delivery_mode":"branch"}`)
 	createReq := httptest.NewRequest(http.MethodPost, "/v1/runs?wait=1", body)
 	createReq = createReq.WithContext(context.Background())
 	createReq.Header.Set("Content-Type", "application/json")
@@ -188,8 +201,9 @@ func TestCreateRunAndGetStatus(t *testing.T) {
 	}
 
 	var created struct {
-		ID     string `json:"id"`
-		Status string `json:"status"`
+		ID           string `json:"id"`
+		Status       string `json:"status"`
+		DeliveryMode string `json:"delivery_mode"`
 	}
 	if err := json.Unmarshal(createResp.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
@@ -200,6 +214,9 @@ func TestCreateRunAndGetStatus(t *testing.T) {
 	if created.Status != string(store.RunStatusSucceeded) {
 		t.Fatalf("created status=%q want succeeded", created.Status)
 	}
+	if created.DeliveryMode != "branch" {
+		t.Fatalf("created delivery_mode=%q want branch", created.DeliveryMode)
+	}
 
 	getReq := httptest.NewRequest(http.MethodGet, "/v1/runs/"+created.ID, nil)
 	getResp := httptest.NewRecorder()
@@ -209,15 +226,19 @@ func TestCreateRunAndGetStatus(t *testing.T) {
 	}
 
 	var got struct {
-		ID     string `json:"id"`
-		Status string `json:"status"`
-		Stages []struct {
+		ID           string `json:"id"`
+		Status       string `json:"status"`
+		DeliveryMode string `json:"delivery_mode"`
+		Stages       []struct {
 			ID     string `json:"id"`
 			Status string `json:"status"`
 		} `json:"stages"`
 	}
 	if err := json.Unmarshal(getResp.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
+	}
+	if got.DeliveryMode != "branch" {
+		t.Fatalf("GET delivery_mode=%q want branch", got.DeliveryMode)
 	}
 	if got.ID != created.ID {
 		t.Fatalf("run id=%q want %q", got.ID, created.ID)

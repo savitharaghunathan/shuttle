@@ -1,6 +1,8 @@
 default_worker: claude
+allow_unrestricted: true
 readonly_worker: claude
 work_root: .shuttle
+delivery_mode: pr
 concurrency: 2
 default_timeout: 30m
 test:

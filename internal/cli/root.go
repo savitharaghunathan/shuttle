@@ -72,6 +72,7 @@ func newRunCommand(out, errOut io.Writer) *cobra.Command {
 	var remote bool
 	var importFlag bool
 	var noImportFlag bool
+	var deliveryMode string
 
 	cmd := &cobra.Command{
 		Use:   "run",
@@ -109,15 +110,16 @@ func newRunCommand(out, errOut io.Writer) *cobra.Command {
 			}
 
 			runID, err := app.engine.StartRun(cmd.Context(), pipeline.StartParams{
-				TemplateID:  resolvedTemplate,
-				Pipeline:    pl,
-				CWD:         cwd,
-				SpecPath:    specPath,
-				SpecContent: specContent,
-				Agent:       agent,
-				Model:       model,
-				IssueRef:    issueRef,
-				Remote:      remote,
+				TemplateID:   resolvedTemplate,
+				Pipeline:     pl,
+				CWD:          cwd,
+				SpecPath:     specPath,
+				SpecContent:  specContent,
+				Agent:        agent,
+				Model:        model,
+				IssueRef:     issueRef,
+				Remote:       remote,
+				DeliveryMode: deliveryMode,
 			})
 			if err != nil {
 				return err
@@ -143,6 +145,7 @@ func newRunCommand(out, errOut io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&model, "model", "", "model for every agent stage (sdlc: plan, design, implement, review)")
 	cmd.Flags().BoolVar(&headless, "headless", false, "skip manual gates for pr-factory/sdlc (selects headless template)")
 	cmd.Flags().BoolVar(&remote, "remote", false, "run agent stages on Agent Substrate (ate); requires ate: config; claude only")
+	cmd.Flags().StringVar(&deliveryMode, "delivery", "", "delivery mode: pr, branch, or patch (defaults to shuttle.yaml delivery_mode)")
 	cmd.Flags().BoolVar(&importFlag, "import", false, "clone and register the issue's repo if it is not imported (overrides config.yaml; bypasses auto_import_owners)")
 	cmd.Flags().BoolVar(&noImportFlag, "no-import", false, "never auto-import, even if config.yaml enables it")
 	cmd.MarkFlagsMutuallyExclusive("import", "no-import")
@@ -696,6 +699,9 @@ func printExecutionResult(out io.Writer, s *store.Store, runID string, opts prin
 }
 
 func printRunMetadata(out io.Writer, s *store.Store, run store.Run) {
+	if run.DeliveryMode != "" {
+		fmt.Fprintf(out, "delivery: %s\n", run.DeliveryMode)
+	}
 	if mode := outputsMode(run.TemplateID); mode != "" {
 		fmt.Fprintf(out, "outputs: %s\n", mode)
 	}
@@ -804,6 +810,7 @@ func writeRunDetailJSON(out io.Writer, s *store.Store, run store.Run, stages []s
 		ApprovedSHA  string      `json:"approved_sha,omitempty"`
 		DeliveredSHA string      `json:"delivered_sha,omitempty"`
 		OutputsMode  string      `json:"outputs_mode,omitempty"`
+		DeliveryMode string      `json:"delivery_mode"`
 		CWD          string      `json:"cwd"`
 		RunDir       string      `json:"run_dir"`
 		CreatedAt    string      `json:"created_at"`
@@ -832,6 +839,7 @@ func writeRunDetailJSON(out io.Writer, s *store.Store, run store.Run, stages []s
 		ApprovedSHA:  run.ApprovedSHA,
 		DeliveredSHA: run.DeliveredSHA,
 		OutputsMode:  outputsMode(run.TemplateID),
+		DeliveryMode: run.DeliveryMode,
 		CWD:          run.CWD,
 		RunDir:       run.RunDir,
 		CreatedAt:    run.CreatedAt.UTC().Format(time.RFC3339),
