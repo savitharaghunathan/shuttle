@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -591,6 +592,33 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			return true, nil
 		}
 		rctx.ArtifactBodies = bodies
+		if sid == "review" {
+			rctx.BaseSHA = run.BaseSHA
+			rctx.CandidateSHA = run.CandidateSHA
+			rctx.ReviewRepairEnabled = e.Cfg.ReviewRepair.Enabled
+			rctx.ReviewDiff, _, err = candidateReviewDiff(ctx, run)
+			if err != nil {
+				return false, err
+			}
+			verification, listErr := e.Store.ListVerificationResults(runID)
+			if listErr != nil {
+				return false, listErr
+			}
+			verificationJSON, marshalErr := json.MarshalIndent(verification, "", "  ")
+			if marshalErr != nil {
+				return false, marshalErr
+			}
+			rctx.VerificationEvidence = string(verificationJSON)
+			reviews, listErr := e.Store.ListReviewResults(runID)
+			if listErr != nil {
+				return false, listErr
+			}
+			var history strings.Builder
+			for _, prior := range reviews {
+				fmt.Fprintf(&history, "Cycle %d, base %s, candidate %s, verdict %s: %s\nFindings: %s\nHuman request: %s\n\n", prior.Cycle, prior.BaseSHA, prior.CandidateSHA, prior.Verdict, prior.Summary, string(prior.Findings), prior.HumanRequest)
+			}
+			rctx.ReviewHistory = history.String()
+		}
 		if stageDef != nil && strings.Contains(stageDef.Prompt, "{{.ArtifactBodies.spec}}") && strings.TrimSpace(bodies["spec"]) == "" {
 			sr.Status = store.StageStatusFailed
 			msg := "task spec is empty; provide a non-empty --spec file or issue body before starting the agent"
@@ -889,6 +917,21 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 					return false, err
 				}
 			} else {
+				if sid == "test" && e.Cfg.ReviewRepair.Enabled && stageByID["review"].StageID == "review" {
+					msg := result.Summary
+					if execErr != nil {
+						msg = execErr.Error()
+					}
+					sr.Status = store.StageStatusSucceeded
+					sr.Summary = &msg
+					logPath := filepath.Join(run.RunDir, "logs", sid+".log")
+					sr.LogPath = &logPath
+					if err := e.Store.UpdateStage(sr); err != nil {
+						return false, err
+					}
+					dispatched++
+					continue
+				}
 				sr.Status = store.StageStatusFailed
 				msg := result.Summary
 				if execErr != nil {
@@ -910,6 +953,19 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 				return true, nil
 			}
 		} else {
+			if sid == "review" && e.Cfg.ReviewRepair.Enabled {
+				restart, blocked, reviewResult, reviewErr := e.processStructuredReview(ctx, run, branch, sr, result.Summary)
+				if reviewErr != nil {
+					return false, reviewErr
+				}
+				if blocked {
+					return true, nil
+				}
+				if restart {
+					return false, nil
+				}
+				result.Summary = reviewMarkdown(reviewResult)
+			}
 			if stageDef != nil {
 				if err := finalizeStageOutputs(run.RunDir, sid, stageDef.Outputs, &result, IsStrictOutputTemplate(run.TemplateID)); err != nil {
 					sr.Status = store.StageStatusFailed

@@ -903,6 +903,7 @@ func writeRunDetailJSON(out io.Writer, s *store.Store, run store.Run, stages []s
 		DeliveredSHA        string                     `json:"delivered_sha,omitempty"`
 		VerificationResults []store.VerificationResult `json:"verification_results,omitempty"`
 		VerificationDiff    *store.VerificationDiff    `json:"verification_diff,omitempty"`
+		ReviewResults       []store.ReviewResult       `json:"review_results,omitempty"`
 		Budget              store.BudgetSnapshot       `json:"budget"`
 		WorkerAttempts      []store.WorkerAttempt      `json:"worker_attempts"`
 		OutputsMode         string                     `json:"outputs_mode,omitempty"`
@@ -933,6 +934,10 @@ func writeRunDetailJSON(out io.Writer, s *store.Store, run store.Run, stages []s
 	if err != nil {
 		return err
 	}
+	reviewResults, err := s.ListReviewResults(run.ID)
+	if err != nil {
+		return err
+	}
 
 	currentStage := ""
 	if pl, err := loadPipelineTemplate(run.TemplateID); err == nil {
@@ -954,6 +959,7 @@ func writeRunDetailJSON(out io.Writer, s *store.Store, run store.Run, stages []s
 		DeliveredSHA:        run.DeliveredSHA,
 		VerificationResults: verificationResults,
 		VerificationDiff:    verificationDiff,
+		ReviewResults:       reviewResults,
 		Budget:              budget,
 		WorkerAttempts:      workerAttempts,
 		OutputsMode:         outputsMode(run.TemplateID),

@@ -482,6 +482,9 @@ components:
           items: { $ref: "#/components/schemas/VerificationResult" }
         verification_diff:
           $ref: "#/components/schemas/VerificationDiff"
+        review_results:
+          type: array
+          items: { $ref: "#/components/schemas/ReviewResult" }
         budget:
           $ref: "#/components/schemas/BudgetSnapshot"
         worker_attempts:
@@ -576,6 +579,22 @@ components:
         max_diff_lines: { type: integer }
         protected_violation: { type: boolean }
         limits_exceeded: { type: boolean }
+    ReviewResult:
+      type: object
+      required: [run_id, cycle, base_sha, candidate_sha, version, verdict, summary, findings, raw, created_at]
+      properties:
+        run_id: { type: string }
+        cycle: { type: integer }
+        base_sha: { type: string }
+        candidate_sha: { type: string }
+        version: { type: integer }
+        verdict: { type: string, enum: [pass, request_changes, needs_human] }
+        summary: { type: string }
+        findings: { type: array, items: { type: object } }
+        human_request: { type: string }
+        fingerprint: { type: string }
+        raw: { type: string }
+        created_at: { type: string, format: date-time }
     RepoList:
       type: object
       required: [repos]

@@ -13,6 +13,10 @@ budgets:
   max_invocations: 12
   max_repairs: 2
   max_estimated_cost_usd_micros: 9000000 # $9.00
+# Optional SDLC review repair loop. Enabled runs may make at most two repairs.
+review_repair:
+  enabled: true
+  max_repairs: 2
 test:
   command: ["go", "test", "./..."]
 verification:
@@ -46,6 +50,8 @@ workers:
   #   bin: goose
   #   args: ["run", "{{.Prompt}}"]
 ```
+
+`review_repair` is opt-in and applies to the `sdlc` and `sdlc-headless` templates. The review worker receives the task, pinned candidate diff, verification evidence, and prior cycle summaries, and must return a version 1 JSON verdict. Invalid results, repeated findings, incomplete diffs, and exhausted repairs block at the review stage for a human decision. A passing review does not bypass the existing `approve_ship` gate.
 
 `--agent` and `--model` on `shuttle run` override the default worker for standard agent stages and are passed into preset arg templates (`{{.Prompt}}`, `{{.Model}}`). SDLC read-only stages (`plan`, `design`, `review`) use `readonly_worker` (falls back to `default_worker` when unset) and ignore `--agent`; `implement` uses `--agent`. `--yolo` is stripped from readonly stage argv. If `--model` is unset, empty template args are dropped so the CLI is not passed blank flags.
 

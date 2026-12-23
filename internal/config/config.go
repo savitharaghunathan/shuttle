@@ -53,6 +53,12 @@ type BudgetConfig struct {
 	MaxEstimatedCostUSDMicros int64         `yaml:"max_estimated_cost_usd_micros,omitempty"`
 }
 
+// ReviewRepairConfig opts SDLC runs into a bounded implementation repair loop.
+type ReviewRepairConfig struct {
+	Enabled    bool `yaml:"enabled,omitempty"`
+	MaxRepairs int  `yaml:"max_repairs,omitempty"`
+}
+
 // Config is the top-level shuttle.yaml configuration.
 type Config struct {
 	DefaultWorker     string                  `yaml:"default_worker,omitempty"`
@@ -65,6 +71,7 @@ type Config struct {
 	Concurrency       int                     `yaml:"concurrency,omitempty"`
 	DefaultTimeout    time.Duration           `yaml:"default_timeout,omitempty"`
 	Budgets           BudgetConfig            `yaml:"budgets,omitempty"`
+	ReviewRepair      ReviewRepairConfig      `yaml:"review_repair,omitempty"`
 	Verification      VerificationConfig      `yaml:"verification,omitempty"`
 	Test              StageConfig             `yaml:"test,omitempty"`
 	OpenPR            StageConfig             `yaml:"open_pr,omitempty"`
@@ -84,6 +91,7 @@ type fileConfig struct {
 	Concurrency       int                         `yaml:"concurrency"`
 	DefaultTimeout    time.Duration               `yaml:"default_timeout"`
 	Budgets           BudgetConfig                `yaml:"budgets"`
+	ReviewRepair      ReviewRepairConfig          `yaml:"review_repair"`
 	Verification      VerificationConfig          `yaml:"verification"`
 	Test              StageConfig                 `yaml:"test"`
 	OpenPR            StageConfig                 `yaml:"open_pr"`
@@ -134,6 +142,7 @@ func applyDefaults(raw *fileConfig) *Config {
 		Concurrency:       raw.Concurrency,
 		DefaultTimeout:    raw.DefaultTimeout,
 		Budgets:           raw.Budgets,
+		ReviewRepair:      raw.ReviewRepair,
 		Verification:      raw.Verification,
 		Test:              raw.Test,
 		OpenPR:            raw.OpenPR,
@@ -189,6 +198,12 @@ func applyDefaults(raw *fileConfig) *Config {
 }
 
 func (c *Config) Validate() error {
+	if c.ReviewRepair.MaxRepairs < 0 || c.ReviewRepair.MaxRepairs > 2 {
+		return fmt.Errorf("review_repair.max_repairs must be between 0 and 2")
+	}
+	if c.ReviewRepair.Enabled && c.ReviewRepair.MaxRepairs == 0 {
+		c.ReviewRepair.MaxRepairs = 2
+	}
 	if c.Budgets.MaxActive > 0 && c.Budgets.MaxActive < time.Millisecond {
 		return fmt.Errorf("budget max_active must be at least 1ms")
 	}

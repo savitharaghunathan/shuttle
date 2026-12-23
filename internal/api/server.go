@@ -115,6 +115,7 @@ type runResponse struct {
 	DeliveredSHA        string                     `json:"delivered_sha,omitempty"`
 	VerificationResults []store.VerificationResult `json:"verification_results,omitempty"`
 	VerificationDiff    *store.VerificationDiff    `json:"verification_diff,omitempty"`
+	ReviewResults       []store.ReviewResult       `json:"review_results,omitempty"`
 	Budget              store.BudgetSnapshot       `json:"budget"`
 	WorkerAttempts      []store.WorkerAttempt      `json:"worker_attempts"`
 	Warnings            []string                   `json:"warnings,omitempty"`
@@ -774,6 +775,11 @@ func (s *Server) writeRun(w http.ResponseWriter, status int, repo *RepoEngine, r
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	reviewResults, err := repo.Store.ListReviewResults(runID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
 	var pl *pipeline.Pipeline
 	outputsMode := ""
 	if repo.Engine.TemplateLoader != nil {
@@ -807,6 +813,7 @@ func (s *Server) writeRun(w http.ResponseWriter, status int, repo *RepoEngine, r
 		DeliveredSHA:        run.DeliveredSHA,
 		VerificationResults: verificationResults,
 		VerificationDiff:    verificationDiff,
+		ReviewResults:       reviewResults,
 		Budget:              budget,
 		WorkerAttempts:      workerAttempts,
 		Warnings:            repo.Engine.StartWarnings(runID),

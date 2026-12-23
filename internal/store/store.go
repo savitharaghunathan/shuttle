@@ -140,6 +140,22 @@ type VerificationResult struct {
 	Detail         string   `json:"detail,omitempty"`
 }
 
+// ReviewResult is one durable, structured automated review cycle.
+type ReviewResult struct {
+	RunID        string          `json:"run_id"`
+	Cycle        int             `json:"cycle"`
+	BaseSHA      string          `json:"base_sha"`
+	CandidateSHA string          `json:"candidate_sha"`
+	Version      int             `json:"version"`
+	Verdict      string          `json:"verdict"`
+	Summary      string          `json:"summary"`
+	Findings     json.RawMessage `json:"findings"`
+	HumanRequest string          `json:"human_request,omitempty"`
+	Fingerprint  string          `json:"fingerprint,omitempty"`
+	Raw          string          `json:"raw"`
+	CreatedAt    time.Time       `json:"created_at"`
+}
+
 type VerificationDiff struct {
 	RunID              string   `json:"run_id"`
 	BaseSHA            string   `json:"base_sha"`
@@ -829,6 +845,52 @@ FROM verification_results WHERE run_id = ? ORDER BY check_name, phase`, runID)
 	return results, nil
 }
 
+func (s *Store) SaveReviewResult(result ReviewResult) error {
+	if result.CreatedAt.IsZero() {
+		result.CreatedAt = time.Now().UTC()
+	}
+	if len(result.Findings) == 0 || string(result.Findings) == "null" {
+		result.Findings = json.RawMessage("[]")
+	}
+	if !json.Valid(result.Findings) {
+		return fmt.Errorf("review findings for run %s cycle %d are invalid JSON", result.RunID, result.Cycle)
+	}
+	_, err := s.db.Exec(`INSERT OR REPLACE INTO review_results
+(run_id, cycle, base_sha, candidate_sha, version, verdict, summary, findings_json, human_request, fingerprint, raw, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, result.RunID, result.Cycle, result.BaseSHA, result.CandidateSHA, result.Version, result.Verdict, result.Summary, string(result.Findings), result.HumanRequest, result.Fingerprint, result.Raw, result.CreatedAt.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return fmt.Errorf("save review result for run %s cycle %d: %w", result.RunID, result.Cycle, err)
+	}
+	return nil
+}
+
+func (s *Store) ListReviewResults(runID string) ([]ReviewResult, error) {
+	rows, err := s.db.Query(`SELECT run_id, cycle, base_sha, candidate_sha, version, verdict, summary, findings_json, human_request, fingerprint, raw, created_at
+FROM review_results WHERE run_id = ? ORDER BY cycle`, runID)
+	if err != nil {
+		return nil, fmt.Errorf("list review results for run %s: %w", runID, err)
+	}
+	defer rows.Close()
+	results := make([]ReviewResult, 0)
+	for rows.Next() {
+		var result ReviewResult
+		var created, findings string
+		if err := rows.Scan(&result.RunID, &result.Cycle, &result.BaseSHA, &result.CandidateSHA, &result.Version, &result.Verdict, &result.Summary, &findings, &result.HumanRequest, &result.Fingerprint, &result.Raw, &created); err != nil {
+			return nil, fmt.Errorf("scan review result: %w", err)
+		}
+		result.Findings = json.RawMessage(findings)
+		result.CreatedAt, err = parseTime(created)
+		if err != nil {
+			return nil, fmt.Errorf("parse review result timestamp: %w", err)
+		}
+		results = append(results, result)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate review results: %w", err)
+	}
+	return results, nil
+}
+
 func (s *Store) SaveVerificationDiff(diff VerificationDiff) error {
 	changedPaths, err := json.Marshal(diff.ChangedPaths)
 	if err != nil {
@@ -1438,6 +1500,21 @@ CREATE TABLE IF NOT EXISTS verification_results (
   log_path TEXT NOT NULL DEFAULT '',
   detail TEXT NOT NULL DEFAULT '',
   PRIMARY KEY(run_id, check_name, phase)
+);
+CREATE TABLE IF NOT EXISTS review_results (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  cycle INTEGER NOT NULL,
+  base_sha TEXT NOT NULL DEFAULT '',
+  candidate_sha TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL,
+  verdict TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  findings_json TEXT NOT NULL,
+  human_request TEXT NOT NULL DEFAULT '',
+  fingerprint TEXT NOT NULL DEFAULT '',
+  raw TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(run_id, cycle)
 );
 CREATE TABLE IF NOT EXISTS verification_diffs (
   run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,

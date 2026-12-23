@@ -6,18 +6,24 @@ import (
 )
 
 type RenderContext struct {
-	RunID          string
-	StageID        string
-	Cwd            string
-	RunDir         string
-	IssueRef       string
-	Branch         string
-	DeliveryMode   string
-	ShuttleBin     string
-	Artifacts      map[string]string
-	ArtifactBodies map[string]string
-	Inputs         map[string]string
-	Env            map[string]string
+	RunID                string
+	StageID              string
+	Cwd                  string
+	RunDir               string
+	IssueRef             string
+	Branch               string
+	DeliveryMode         string
+	ShuttleBin           string
+	Artifacts            map[string]string
+	ArtifactBodies       map[string]string
+	ReviewDiff           string
+	ReviewHistory        string
+	VerificationEvidence string
+	BaseSHA              string
+	CandidateSHA         string
+	ReviewRepairEnabled  bool
+	Inputs               map[string]string
+	Env                  map[string]string
 }
 
 func Render(tmpl string, ctx RenderContext) (string, error) {

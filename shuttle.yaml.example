@@ -13,6 +13,10 @@ default_timeout: 30m
 #   max_invocations: 12
 #   max_repairs: 2
 #   max_estimated_cost_usd_micros: 9000000 # $9.00
+# Optional SDLC-only review repair loop. Hard limit: two repairs.
+# review_repair:
+#   enabled: true
+#   max_repairs: 2
 test:
   command: ["go", "test", "./..."]
 # Optional named checks replace test.command. Required failures and policy
