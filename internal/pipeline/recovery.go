@@ -284,14 +284,18 @@ func (e *Engine) prepareRunWorkspace(ctx context.Context, run *store.Run) (bool,
 	}
 	remoteSHA, found := "", false
 	if run.CandidateSHA != "" {
-		remoteSHA, found, err = getRemoteBranchCommit(repoPath, branch)
-		if err != nil {
-			return false, fmt.Errorf("check candidate branch on resume: %w", err)
+		if run.DeliveryMode == "branch" || run.DeliveryMode == "patch" {
+			remoteSHA, found = run.CandidateSHA, true
+		} else {
+			remoteSHA, found, err = getRemoteBranchCommit(repoPath, branch)
+			if err != nil {
+				return false, fmt.Errorf("check candidate branch on resume: %w", err)
+			}
 		}
 	}
 	candidateDrifted := run.CandidateSHA != "" && (!found || remoteSHA != run.CandidateSHA)
 	if exists && run.CandidateSHA != "" && !candidateDrifted {
-		if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+		if err := verifyRunCandidate(*run, branch); err != nil {
 			candidateDrifted = true
 		}
 	}
@@ -408,6 +412,25 @@ func (e *Engine) RetryPrepare(ctx context.Context, runID string, p RetryParams) 
 		}
 	}
 
+	if (parent.DeliveryMode == "branch" || parent.DeliveryMode == "patch") && parent.CandidateSHA != "" {
+		branch, err := issue.ResolveBranch(parent.IssueRef, parent.ID, parent.ParentRunID, func(id string) (string, string, string, error) {
+			ancestor, err := e.Store.GetRun(id)
+			if err != nil {
+				return "", "", "", err
+			}
+			return ancestor.IssueRef, ancestor.ID, ancestor.ParentRunID, nil
+		})
+		if err != nil {
+			return RetryResult{}, fmt.Errorf("resolve local retry branch: %w", err)
+		}
+		if err := verifyLocalCandidate(parent.CWD, branch, parent.CandidateSHA); err != nil {
+			return RetryResult{}, fmt.Errorf("cannot retry local delivery while parent worktree is not clean at its candidate: %w", err)
+		}
+		if _, err := runGitWorktreeCommand(ctx, parent.CWD, "checkout", "--detach", parent.CandidateSHA); err != nil {
+			return RetryResult{}, fmt.Errorf("detach parent worktree before local retry: %w", err)
+		}
+	}
+
 	newID, err := e.StartRun(ctx, StartParams{
 		TemplateID:   parent.TemplateID,
 		Pipeline:     pl,
@@ -418,6 +441,7 @@ func (e *Engine) RetryPrepare(ctx context.Context, runID string, p RetryParams) 
 		IssueRef:     parent.IssueRef,
 		ParentRunID:  parent.ID,
 		Remote:       parent.Remote,
+		DeliveryMode: parent.DeliveryMode,
 		BaseSHA:      parent.BaseSHA,
 		WorkspaceSHA: parent.CandidateSHA,
 	})

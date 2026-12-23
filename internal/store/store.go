@@ -53,6 +53,7 @@ type Run struct {
 	IssueRef       string
 	ParentRunID    string
 	Remote         bool
+	DeliveryMode   string
 	BaseSHA        string
 	CandidateSHA   string
 	CheckedSHA     string
@@ -150,6 +151,10 @@ func migrateRuns(db *sql.DB) error {
 			return fmt.Errorf("add column %s: %w", col, err)
 		}
 	}
+	_, err = db.Exec(`ALTER TABLE runs ADD COLUMN delivery_mode TEXT NOT NULL DEFAULT 'pr'`)
+	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+		return fmt.Errorf("add column delivery_mode: %w", err)
+	}
 	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_runs_created_at ON runs(created_at DESC)`)
 	if err != nil {
 		return fmt.Errorf("create runs index: %w", err)
@@ -169,6 +174,9 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) CreateRun(run Run) error {
+	if run.DeliveryMode == "" {
+		run.DeliveryMode = "pr"
+	}
 	now := time.Now().UTC()
 	if run.CreatedAt.IsZero() {
 		run.CreatedAt = now
@@ -187,8 +195,8 @@ func (s *Store) CreateRun(run Run) error {
 	}
 	defer tx.Rollback()
 	_, err = tx.Exec(`
-	INSERT INTO runs (id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	INSERT INTO runs (id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.ID,
 		run.TemplateID,
 		string(run.Status),
@@ -202,6 +210,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.IssueRef,
 		run.ParentRunID,
 		remote,
+		run.DeliveryMode,
 		run.BaseSHA,
 		run.CandidateSHA,
 		run.CheckedSHA,
@@ -223,6 +232,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 }
 
 func (s *Store) CreateRunAndStageRuns(run Run, stages []StageRun) error {
+	if run.DeliveryMode == "" {
+		run.DeliveryMode = "pr"
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return fmt.Errorf("begin create run: %w", err)
@@ -239,8 +251,8 @@ func (s *Store) CreateRunAndStageRuns(run Run, stages []StageRun) error {
 	if run.Remote {
 		remote = 1
 	}
-	_, err = tx.Exec(`INSERT INTO runs (id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		run.ID, run.TemplateID, string(run.Status), run.CWD, run.RepoPath, run.WorktreePath, run.ReservedBranch, run.RunDir, run.Agent, run.Model, run.IssueRef, run.ParentRunID, remote,
+	_, err = tx.Exec(`INSERT INTO runs (id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		run.ID, run.TemplateID, string(run.Status), run.CWD, run.RepoPath, run.WorktreePath, run.ReservedBranch, run.RunDir, run.Agent, run.Model, run.IssueRef, run.ParentRunID, remote, run.DeliveryMode,
 		run.BaseSHA, run.CandidateSHA, run.CheckedSHA, run.ApprovedSHA, run.DeliveredSHA, formatTime(run.CreatedAt), formatTime(run.UpdatedAt))
 	if err != nil {
 		return fmt.Errorf("create run %s: %w", run.ID, err)
@@ -289,7 +301,7 @@ func (s *Store) CreateRunAndStageRuns(run Run, stages []StageRun) error {
 
 func (s *Store) GetRun(id string) (Run, error) {
 	row := s.db.QueryRow(`
-SELECT id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at
+SELECT id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at
 FROM runs
 WHERE id = ?`, id)
 
@@ -396,7 +408,7 @@ func (s *Store) ListRuns(opts ListRunsOpts) ([]Run, error) {
 		where = append(where, "created_at >= ?")
 		args = append(args, formatTime(opts.Since))
 	}
-	q := `SELECT id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at FROM runs`
+	q := `SELECT id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at FROM runs`
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -422,7 +434,7 @@ func (s *Store) ListRuns(opts ListRunsOpts) ([]Run, error) {
 // ListExpiredSuccessfulRuns returns successful runs completed before the cutoff
 // that no longer hold a branch reservation.
 func (s *Store) ListExpiredSuccessfulRuns(before time.Time) ([]Run, error) {
-	query := `SELECT id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at
+	query := `SELECT id, template_id, status, cwd, repo_path, worktree_path, reserved_branch, run_dir, agent, model, issue_ref, parent_run_id, remote, delivery_mode, base_sha, candidate_sha, checked_sha, approved_sha, delivered_sha, created_at, updated_at
 FROM runs
 WHERE status = ? AND updated_at < ? AND NOT EXISTS (SELECT 1 FROM branch_reservations WHERE branch_reservations.run_id = runs.id)
 ORDER BY updated_at ASC, id ASC`
@@ -718,6 +730,7 @@ func scanRun(row interface {
 		&run.IssueRef,
 		&run.ParentRunID,
 		&remote,
+		&run.DeliveryMode,
 		&run.BaseSHA,
 		&run.CandidateSHA,
 		&run.CheckedSHA,

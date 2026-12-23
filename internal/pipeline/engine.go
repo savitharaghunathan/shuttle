@@ -35,6 +35,7 @@ type StartParams struct {
 	Remote       bool
 	BaseSHA      string
 	WorkspaceSHA string
+	DeliveryMode string
 }
 
 type Engine struct {
@@ -156,6 +157,19 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 	if err := e.validateLocalWorkerPolicy(); err != nil {
 		return "", err
 	}
+	deliveryMode := p.DeliveryMode
+	if deliveryMode == "" && e.Cfg != nil {
+		deliveryMode = e.Cfg.DeliveryMode
+	}
+	if deliveryMode == "" {
+		deliveryMode = "pr"
+	}
+	if deliveryMode != "pr" && deliveryMode != "branch" && deliveryMode != "patch" {
+		return "", fmt.Errorf("invalid delivery mode %q (want pr, branch, or patch)", deliveryMode)
+	}
+	if p.Remote && deliveryMode != "pr" {
+		return "", fmt.Errorf("delivery mode %q is not supported for remote runs", deliveryMode)
+	}
 	if err := Validate(p.Pipeline); err != nil {
 		return "", fmt.Errorf("validate pipeline: %w", err)
 	}
@@ -189,8 +203,10 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 			}
 		}
 	}
-	if err := rejectNonProductionShip(p.TemplateID, pl); err != nil {
-		return "", err
+	if deliveryMode == "pr" {
+		if err := rejectNonProductionShip(p.TemplateID, pl); err != nil {
+			return "", err
+		}
 	}
 	if err := e.validateStartWorkers(pl, p.Remote); err != nil {
 		return "", err
@@ -205,6 +221,9 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 		return "", fmt.Errorf("resolve repository path: %w", err)
 	}
 	gitBacked := isGitRepo(repoPath)
+	if (deliveryMode == "branch" || deliveryMode == "patch") && !gitBacked {
+		return "", fmt.Errorf("delivery mode %q requires a Git repository", deliveryMode)
+	}
 	baseSHA := p.BaseSHA
 	if baseSHA == "" && gitBacked {
 		baseSHA, err = getHeadCommit(repoPath)
@@ -238,7 +257,7 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if targetBranch != "" {
+	if targetBranch != "" && deliveryMode == "pr" {
 		startWarnings = append(startWarnings, gitPreflight(repoPath, targetBranch)...)
 	}
 
@@ -322,7 +341,7 @@ func (e *Engine) StartRun(ctx context.Context, p StartParams) (string, error) {
 		ID: runID, TemplateID: p.TemplateID, Status: store.RunStatusRunning,
 		CWD: workerCWD, RepoPath: repoPath, WorktreePath: worktreePath, ReservedBranch: reservedBranch,
 		RunDir: runDir, Agent: resolvedAgent, Model: p.Model,
-		IssueRef: p.IssueRef, ParentRunID: p.ParentRunID, Remote: p.Remote, BaseSHA: baseSHA,
+		IssueRef: p.IssueRef, ParentRunID: p.ParentRunID, Remote: p.Remote, DeliveryMode: deliveryMode, BaseSHA: baseSHA,
 	}, stageRuns); err != nil {
 		if worktreePath != "" {
 			manager := e.Worktrees
@@ -457,7 +476,7 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 				if branchErr != nil {
 					return e.failStage(runID, sr, "resolve candidate branch: "+branchErr.Error())
 				}
-				if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+				if err := verifyRunCandidate(run, branch); err != nil {
 					return e.failStage(runID, sr, "candidate changed before approval: "+err.Error())
 				}
 				if run.CheckedSHA != run.CandidateSHA && !skippedTestStage(stages) {
@@ -505,16 +524,17 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 		}
 
 		rctx := RenderContext{
-			RunID:      runID,
-			StageID:    sid,
-			Cwd:        run.CWD,
-			RunDir:     run.RunDir,
-			IssueRef:   run.IssueRef,
-			Branch:     branch,
-			ShuttleBin: ShuttleBin(),
-			Artifacts:  collectDir(filepath.Join(run.RunDir, "artifacts")),
-			Inputs:     collectDir(filepath.Join(run.RunDir, "inputs")),
-			Env:        envMap(),
+			RunID:        runID,
+			StageID:      sid,
+			Cwd:          run.CWD,
+			RunDir:       run.RunDir,
+			IssueRef:     run.IssueRef,
+			Branch:       branch,
+			DeliveryMode: run.DeliveryMode,
+			ShuttleBin:   ShuttleBin(),
+			Artifacts:    collectDir(filepath.Join(run.RunDir, "artifacts")),
+			Inputs:       collectDir(filepath.Join(run.RunDir, "inputs")),
+			Env:          envMap(),
 		}
 		bodies, err := loadArtifactBodies(run.RunDir, sid, pl)
 		if err != nil {
@@ -549,12 +569,12 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			return true, nil
 		}
 		if sid == "test" && run.CandidateSHA != "" {
-			if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+			if err := verifyRunCandidate(run, branch); err != nil {
 				return e.failStage(runID, sr, "candidate changed before checks: "+err.Error())
 			}
 		}
 		if (sid == "ship" || sid == "open_pr") && run.CandidateSHA != "" {
-			if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+			if err := verifyRunCandidate(run, branch); err != nil {
 				return e.failStage(runID, sr, "candidate changed before publication: "+err.Error())
 			}
 			if (run.CheckedSHA != run.CandidateSHA && stageByID["test"].Status != store.StageStatusSkipped) || (run.ApprovedSHA != "" && run.ApprovedSHA != run.CandidateSHA) {
@@ -642,8 +662,9 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 		if reg == nil {
 			return false, fmt.Errorf("remote worker registry is not configured for run %s", runID)
 		}
+		localDelivery := (sid == "open_pr" || sid == "ship") && run.DeliveryMode != "pr"
 		w, ok := reg.Get(sr.Worker)
-		if !ok {
+		if !ok && !localDelivery {
 			return false, fmt.Errorf("worker %q not registered", sr.Worker)
 		}
 		if stageDef != nil {
@@ -720,7 +741,16 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			RepoURL:  repoURL,
 		}
 
-		result, execErr := w.Execute(execCtx, req)
+		var result worker.Result
+		var execErr error
+		if localDelivery {
+			result.Summary, execErr = deliverLocal(execCtx, run, branch)
+			if execErr == nil {
+				result.Status = worker.StatusSucceeded
+			}
+		} else {
+			result, execErr = w.Execute(execCtx, req)
+		}
 		runCtxErr := runCtx.Err()
 		cancelExec()
 		runCancel()
@@ -784,25 +814,36 @@ func (e *Engine) Tick(ctx context.Context, runID string) (bool, error) {
 			}
 
 			if sid == "implement" && isGitRepo(run.CWD) {
-				candidate, found, verifyErr := getRemoteBranchCommit(run.CWD, branch)
-				if verifyErr != nil {
-					return e.failStage(runID, sr, fmt.Sprintf("could not verify remote branch %s: %v", branch, verifyErr))
-				}
-				if !found {
-					return e.failStage(runID, sr, fmt.Sprintf("expected branch %s not found on remote origin; agent must push to this branch", branch))
-				}
-				if err := ensureCandidateCheckout(run.CWD, branch, candidate); err != nil {
-					return e.failStage(runID, sr, "candidate checkout is not clean and exact: "+err.Error())
+				candidate := ""
+				if run.DeliveryMode == "branch" || run.DeliveryMode == "patch" {
+					var candidateErr error
+					candidate, candidateErr = captureLocalCandidate(run, branch)
+					if candidateErr != nil {
+						return e.failStage(runID, sr, "local candidate is not clean and exact: "+candidateErr.Error())
+					}
+				} else {
+					remoteCandidate, found, verifyErr := getRemoteBranchCommit(run.CWD, branch)
+					if verifyErr != nil {
+						return e.failStage(runID, sr, fmt.Sprintf("could not verify remote branch %s: %v", branch, verifyErr))
+					}
+					if !found {
+						return e.failStage(runID, sr, fmt.Sprintf("expected branch %s not found on remote origin; agent must push to this branch", branch))
+					}
+					candidate = remoteCandidate
+					if err := ensureCandidateCheckout(run.CWD, branch, candidate); err != nil {
+						return e.failStage(runID, sr, "candidate checkout is not clean and exact: "+err.Error())
+					}
 				}
 				run.CandidateSHA = candidate
+				e.progressf("candidate %s verified at %s\n", branch, candidate)
 				if err := e.Store.UpdateRunCommits(runID, run); err != nil {
 					return false, err
 				}
 			}
 			localDryRun := len(renderedCmd) == 1 && renderedCmd[0] == "true"
-			requiresVerifiedHead := sid == "open_pr" || (sid == "ship" && (stageDef == nil || (!config.IsNonProductionShipCommand(renderedCmd) && !localDryRun)))
+			requiresVerifiedHead := (sid == "open_pr" && run.DeliveryMode == "pr") || (sid == "ship" && run.DeliveryMode == "pr" && (stageDef == nil || (!config.IsNonProductionShipCommand(renderedCmd) && !localDryRun)))
 			if (sid == "ship" || sid == "open_pr") && run.CandidateSHA != "" {
-				if err := ensureCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+				if err := verifyRunCandidate(run, branch); err != nil {
 					return e.failStage(runID, sr, "candidate changed during publication: "+err.Error())
 				}
 				if verifiedSHA, found := verifiedDeliverySHA(result.Summary); found {
@@ -1006,7 +1047,7 @@ func (e *Engine) Approve(runID, stageID, message string) error {
 			if err != nil {
 				return fmt.Errorf("resolve candidate branch: %w", err)
 			}
-			if err := verifyCandidateCheckout(run.CWD, branch, run.CandidateSHA); err != nil {
+			if err := verifyRunCandidate(run, branch); err != nil {
 				reason := fmt.Sprintf("cannot approve changed candidate: %v", err)
 				run.CheckedSHA = ""
 				run.ApprovedSHA = ""

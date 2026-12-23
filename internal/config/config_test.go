@@ -28,6 +28,9 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if len(cfg.Test.Command) != 0 {
 		t.Fatalf("Test.Command=%v", cfg.Test.Command)
 	}
+	if cfg.DeliveryMode != "pr" {
+		t.Fatalf("DeliveryMode=%q want pr", cfg.DeliveryMode)
+	}
 	wantOpenPR := []string{
 		"{{.ShuttleBin}}", "pr", "open",
 		"--branch", "{{.Branch}}",
@@ -35,6 +38,20 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	}
 	if !reflect.DeepEqual(cfg.OpenPR.Command, wantOpenPR) {
 		t.Fatalf("OpenPR.Command=%v want %v", cfg.OpenPR.Command, wantOpenPR)
+	}
+}
+
+func TestLoadDeliveryModeOverride(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shuttle.yaml")
+	if err := os.WriteFile(path, []byte("delivery_mode: patch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DeliveryMode != "patch" {
+		t.Fatalf("DeliveryMode=%q want patch", cfg.DeliveryMode)
 	}
 }
 

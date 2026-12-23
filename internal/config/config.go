@@ -30,6 +30,7 @@ type Config struct {
 	RetentionDays     int                     `yaml:"retention_days,omitempty"`
 	LocalSandbox      bool                    `yaml:"local_sandbox,omitempty"`
 	AllowUnrestricted bool                    `yaml:"allow_unrestricted,omitempty"`
+	DeliveryMode      string                  `yaml:"delivery_mode,omitempty"`
 	Concurrency       int                     `yaml:"concurrency,omitempty"`
 	DefaultTimeout    time.Duration           `yaml:"default_timeout,omitempty"`
 	Test              StageConfig             `yaml:"test,omitempty"`
@@ -46,6 +47,7 @@ type fileConfig struct {
 	RetentionDays     int                         `yaml:"retention_days"`
 	LocalSandbox      bool                        `yaml:"local_sandbox"`
 	AllowUnrestricted bool                        `yaml:"allow_unrestricted"`
+	DeliveryMode      string                      `yaml:"delivery_mode"`
 	Concurrency       int                         `yaml:"concurrency"`
 	DefaultTimeout    time.Duration               `yaml:"default_timeout"`
 	Test              StageConfig                 `yaml:"test"`
@@ -90,6 +92,7 @@ func applyDefaults(raw *fileConfig) *Config {
 		RetentionDays:     raw.RetentionDays,
 		LocalSandbox:      raw.LocalSandbox,
 		AllowUnrestricted: raw.AllowUnrestricted,
+		DeliveryMode:      raw.DeliveryMode,
 		Concurrency:       raw.Concurrency,
 		DefaultTimeout:    raw.DefaultTimeout,
 		Test:              raw.Test,
@@ -109,6 +112,9 @@ func applyDefaults(raw *fileConfig) *Config {
 	}
 	if cfg.Concurrency == 0 {
 		cfg.Concurrency = 2
+	}
+	if cfg.DeliveryMode == "" {
+		cfg.DeliveryMode = "pr"
 	}
 	if cfg.DefaultTimeout == 0 {
 		cfg.DefaultTimeout = 30 * time.Minute

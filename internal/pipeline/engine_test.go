@@ -452,6 +452,178 @@ func TestCustomDeliveryWorkerDoesNotClaimDeliveredSHA(t *testing.T) {
 	}
 }
 
+type localCommitWorker struct{ t *testing.T }
+
+func (w localCommitWorker) Name() string { return "local-commit" }
+
+func (w localCommitWorker) Execute(ctx context.Context, req worker.Request) (worker.Result, error) {
+	if req.StageID != "implement" {
+		return worker.Result{Status: worker.StatusSucceeded, Summary: "ok"}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return worker.Result{Status: worker.StatusFailed}, err
+	}
+	runGitTestCommand(w.t, req.WorkDir, "checkout", "-B", req.Branch)
+	if err := os.WriteFile(filepath.Join(req.WorkDir, "local-change.txt"), []byte("local change "+req.RunID+"\n"), 0o644); err != nil {
+		return worker.Result{Status: worker.StatusFailed}, err
+	}
+	runGitTestCommand(w.t, req.WorkDir, "add", "local-change.txt")
+	runGitTestCommand(w.t, req.WorkDir, "-c", "user.name=Shuttle Test", "-c", "user.email=shuttle-test@example.invalid", "commit", "-m", "local implementation")
+	return worker.Result{Status: worker.StatusSucceeded, Summary: "implemented locally"}, nil
+}
+
+func TestLocalDeliveryModesNeedNoRemoteAndExportVerifiedOutputs(t *testing.T) {
+	for _, mode := range []string{"branch", "patch"} {
+		t.Run(mode, func(t *testing.T) {
+			oldRemote := getRemoteBranchCommit
+			oldGH := preflightGHRunner
+			t.Cleanup(func() { getRemoteBranchCommit, preflightGHRunner = oldRemote, oldGH })
+			getRemoteBranchCommit = func(string, string) (string, bool, error) {
+				t.Fatal("local delivery queried a remote branch")
+				return "", false, nil
+			}
+			preflightGHRunner = ghRunnerFunc(func(string, ...string) ([]byte, error) { t.Fatal("local delivery ran gh preflight"); return nil, nil })
+			repoPath, baseSHA := initWorktreeTestRepo(t)
+			eng, _ := newTestEngine(t, nil)
+			eng.Registry.Register("local-commit", localCommitWorker{t: t})
+			eng.Cfg.Test.Command = []string{"true"}
+			pl := &Pipeline{ID: "local-delivery", Stages: []Stage{
+				{ID: "implement", Worker: "local-commit"},
+				{ID: "test", Worker: "shell", DependsOn: []string{"implement"}},
+				{ID: "open_pr", Worker: "shell", DependsOn: []string{"test"}},
+			}}
+			runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: repoPath, IssueRef: "acme/widget#42", DeliveryMode: mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+				t.Fatal(err)
+			}
+			run, err := eng.Store.GetRun(runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			branch := "shuttle/issue-42"
+			if run.Status != store.RunStatusSucceeded || run.DeliveryMode != mode || run.CandidateSHA == "" || run.DeliveredSHA != run.CandidateSHA {
+				t.Fatalf("run status=%s mode=%s candidate=%s delivered=%s", run.Status, run.DeliveryMode, run.CandidateSHA, run.DeliveredSHA)
+			}
+			if run.BaseSHA != baseSHA {
+				t.Fatalf("base SHA=%s want %s", run.BaseSHA, baseSHA)
+			}
+			if got := runGitTestCommand(t, repoPath, "remote"); got != "" {
+				t.Fatalf("test fixture unexpectedly has remote %q", got)
+			}
+			if got := runGitTestCommand(t, repoPath, "status", "--porcelain"); got != "" {
+				t.Fatalf("original checkout is dirty: %s", got)
+			}
+			if got := runGitTestCommand(t, repoPath, "branch", "--list", branch); strings.TrimSpace(got) == "" {
+				t.Fatalf("verified local branch %q was not retained", branch)
+			}
+			if _, err := os.Stat(filepath.Join(run.RunDir, "artifacts", "delivery.json")); err != nil {
+				t.Fatalf("delivery metadata missing: %v", err)
+			}
+			if mode == "patch" {
+				patch := filepath.Join(run.RunDir, "artifacts", "delivery.patch")
+				if _, err := os.Stat(patch); err != nil {
+					t.Fatalf("delivery patch missing: %v", err)
+				}
+				if out := runGitTestCommand(t, repoPath, "apply", "--check", patch); out != "" {
+					t.Fatalf("git apply --check output=%q", out)
+				}
+			} else if _, err := os.Stat(filepath.Join(run.RunDir, "artifacts", "delivery.patch")); !os.IsNotExist(err) {
+				t.Fatalf("branch mode unexpectedly created patch: %v", err)
+			}
+		})
+	}
+}
+
+type cancelLocalWorker struct{ started chan struct{} }
+
+func (w cancelLocalWorker) Name() string { return "cancel-local" }
+
+func (w cancelLocalWorker) Execute(ctx context.Context, req worker.Request) (worker.Result, error) {
+	close(w.started)
+	<-ctx.Done()
+	return worker.Result{Status: worker.StatusFailed}, ctx.Err()
+}
+
+func TestLocalDeliveryFailedCheckDoesNotPublishAndRetryKeepsMode(t *testing.T) {
+	repoPath, _ := initWorktreeTestRepo(t)
+	eng, _ := newTestEngine(t, nil)
+	eng.Registry.Register("local-commit", localCommitWorker{t: t})
+	eng.Cfg.Test.Command = []string{"sh", "-c", "exit 1"}
+	pl := &Pipeline{ID: "local-retry", Stages: []Stage{
+		{ID: "implement", Worker: "local-commit"},
+		{ID: "test", Worker: "shell", DependsOn: []string{"implement"}},
+		{ID: "open_pr", Worker: "shell", DependsOn: []string{"test"}},
+	}}
+	eng.TemplateLoader = func(id string) (*Pipeline, error) { return pl, nil }
+	runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: repoPath, IssueRef: "acme/widget#42", SpecContent: "local retry spec", DeliveryMode: "patch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parent.Status != store.RunStatusFailed || parent.DeliveryMode != "patch" || parent.CandidateSHA == "" || parent.DeliveredSHA != "" {
+		t.Fatalf("failed check run status=%s mode=%s candidate=%s delivered=%s", parent.Status, parent.DeliveryMode, parent.CandidateSHA, parent.DeliveredSHA)
+	}
+	if _, err := os.Stat(filepath.Join(parent.RunDir, "artifacts", "delivery.patch")); !os.IsNotExist(err) {
+		t.Fatalf("failed checks produced a delivery patch: %v", err)
+	}
+	eng.Cfg.Test.Command = []string{"true"}
+	retry, err := eng.RetryRun(context.Background(), runID, RetryParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := eng.Store.GetRun(retry.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.DeliveryMode != "patch" || child.CandidateSHA == "" || child.DeliveredSHA != child.CandidateSHA {
+		t.Fatalf("retry mode=%q want patch", child.DeliveryMode)
+	}
+	if _, err := os.Stat(filepath.Join(child.RunDir, "artifacts", "delivery.patch")); err != nil {
+		t.Fatalf("retry did not export patch: %v", err)
+	}
+}
+
+func TestCancelledLocalDeliveryDoesNotPublish(t *testing.T) {
+	repoPath, _ := initWorktreeTestRepo(t)
+	eng, _ := newTestEngine(t, nil)
+	started := make(chan struct{})
+	eng.Registry.Register("cancel-local", cancelLocalWorker{started: started})
+	pl := &Pipeline{ID: "cancel-local", Stages: []Stage{
+		{ID: "implement", Worker: "cancel-local"},
+		{ID: "open_pr", Worker: "shell", DependsOn: []string{"implement"}},
+	}}
+	runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: repoPath, IssueRef: "acme/widget#42", DeliveryMode: "branch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- eng.RunUntilBlockOrDone(context.Background(), runID) }()
+	<-started
+	if err := eng.Cancel(runID); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	run, err := eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.DeliveredSHA != "" {
+		t.Fatalf("cancelled run delivered %s", run.DeliveredSHA)
+	}
+	if _, err := os.Stat(filepath.Join(run.RunDir, "artifacts", "delivery.json")); !os.IsNotExist(err) {
+		t.Fatalf("cancelled run produced delivery metadata: %v", err)
+	}
+}
+
 func TestVerifiedDeliveryEvidenceMustMatchCandidate(t *testing.T) {
 	if got, ok := verifiedDeliverySHA("pr: https://example.test/pull/1\nverified-head: abc123\n"); !ok || got != "abc123" {
 		t.Fatalf("verifiedDeliverySHA() = %q, %v", got, ok)

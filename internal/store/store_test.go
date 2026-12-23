@@ -44,11 +44,29 @@ func TestCreateAndGetRun(t *testing.T) {
 	if got.RunDir != run.RunDir {
 		t.Fatalf("RunDir=%q want %q", got.RunDir, run.RunDir)
 	}
+	if got.DeliveryMode != "pr" {
+		t.Fatalf("DeliveryMode=%q want pr", got.DeliveryMode)
+	}
 	if got.CreatedAt.IsZero() {
 		t.Fatal("CreatedAt is zero")
 	}
 	if got.UpdatedAt.IsZero() {
 		t.Fatal("UpdatedAt is zero")
+	}
+}
+
+func TestCreateRunAndStageRunsDefaultsDeliveryModeToPR(t *testing.T) {
+	s := openTempStore(t)
+	run := store.Run{ID: "run-default-mode", TemplateID: "template-1", Status: store.RunStatusPending, CWD: "/repo", RunDir: "/repo/.shuttle/runs/run-default-mode"}
+	if err := s.CreateRunAndStageRuns(run, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.DeliveryMode != "pr" {
+		t.Fatalf("DeliveryMode=%q want pr", got.DeliveryMode)
 	}
 }
 
