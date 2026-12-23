@@ -167,7 +167,7 @@ func TestStatusJSONIncludesVerificationEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	run := store.Run{ID: "verify-json", TemplateID: "custom", Status: store.RunStatusSucceeded, CWD: "/repo", RunDir: "/repo/.shuttle/runs/verify-json"}
+	run := store.Run{ID: "verify-json", TemplateID: "custom", Status: store.RunStatusSucceeded, CWD: "/repo", RunDir: "/repo/.shuttle/runs/verify-json", BudgetGroupID: "verify-json"}
 	if err := s.CreateRun(run); err != nil {
 		t.Fatal(err)
 	}
@@ -184,6 +184,8 @@ func TestStatusJSONIncludesVerificationEvidence(t *testing.T) {
 	var body struct {
 		VerificationResults []store.VerificationResult `json:"verification_results"`
 		VerificationDiff    *store.VerificationDiff    `json:"verification_diff"`
+		Budget              store.BudgetSnapshot       `json:"budget"`
+		WorkerAttempts      []store.WorkerAttempt      `json:"worker_attempts"`
 	}
 	if err := json.Unmarshal(out.Bytes(), &body); err != nil {
 		t.Fatal(err)
@@ -193,5 +195,8 @@ func TestStatusJSONIncludesVerificationEvidence(t *testing.T) {
 	}
 	if body.VerificationDiff == nil || body.VerificationDiff.ChangedFiles != 1 || len(body.VerificationDiff.TestPaths) != 1 {
 		t.Fatalf("verification diff=%+v", body.VerificationDiff)
+	}
+	if body.Budget.GroupID != run.ID || body.Budget.ActiveMS != 0 || body.WorkerAttempts == nil {
+		t.Fatalf("budget=%+v attempts=%+v", body.Budget, body.WorkerAttempts)
 	}
 }

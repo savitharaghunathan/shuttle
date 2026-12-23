@@ -95,6 +95,22 @@ func TestLoadNamedVerificationChecksAndLegacyFallback(t *testing.T) {
 	}
 }
 
+func TestLoadRunBudgets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shuttle.yaml")
+	data := []byte("budgets:\n  max_active: 45m\n  max_invocations: 12\n  max_repairs: 2\n  max_estimated_cost_usd_micros: 9000000\n")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := config.BudgetConfig{MaxActive: 45 * time.Minute, MaxInvocations: 12, MaxRepairs: 2, MaxEstimatedCostUSDMicros: 9_000_000}
+	if cfg.Budgets != want {
+		t.Fatalf("budgets=%+v want %+v", cfg.Budgets, want)
+	}
+}
+
 func TestLoadRejectsInvalidVerificationConfig(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -105,6 +121,8 @@ func TestLoadRejectsInvalidVerificationConfig(t *testing.T) {
 		{name: "invalid policy", yaml: "verification:\n  checks:\n    - name: unit\n      command: [\"true\"]\n      policy: maybe\n", want: "invalid policy"},
 		{name: "duplicate name", yaml: "verification:\n  checks:\n    - name: unit\n      command: [\"true\"]\n    - name: unit\n      command: [\"true\"]\n", want: "duplicate verification check name"},
 		{name: "invalid protected glob", yaml: "verification:\n  protected_paths: [\"[\"]\n", want: "invalid protected path pattern"},
+		{name: "negative budget", yaml: "budgets:\n  max_invocations: -1\n", want: "budget limits must be non-negative"},
+		{name: "sub-millisecond active limit", yaml: "budgets:\n  max_active: 1ns\n", want: "at least 1ms"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "shuttle.yaml")

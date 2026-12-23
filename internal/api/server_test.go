@@ -293,6 +293,8 @@ func TestGetRunIncludesPersistedVerificationEvidence(t *testing.T) {
 	var body struct {
 		VerificationResults []store.VerificationResult `json:"verification_results"`
 		VerificationDiff    *store.VerificationDiff    `json:"verification_diff"`
+		Budget              store.BudgetSnapshot       `json:"budget"`
+		WorkerAttempts      []store.WorkerAttempt      `json:"worker_attempts"`
 	}
 	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
@@ -302,6 +304,9 @@ func TestGetRunIncludesPersistedVerificationEvidence(t *testing.T) {
 	}
 	if body.VerificationDiff == nil || !body.VerificationDiff.Available || body.VerificationDiff.ChangedFiles != 1 || len(body.VerificationDiff.TestPaths) != 1 {
 		t.Fatalf("verification diff=%+v", body.VerificationDiff)
+	}
+	if body.Budget.GroupID == "" || body.Budget.Invocations != 1 || len(body.WorkerAttempts) != 1 || body.WorkerAttempts[0].Worker != "fake" {
+		t.Fatalf("budget=%+v attempts=%+v", body.Budget, body.WorkerAttempts)
 	}
 }
 
