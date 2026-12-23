@@ -12,7 +12,7 @@ import (
 	"github.com/savitharaghunathan/shuttle/internal/store"
 )
 
-var builtinWorkers = map[string]bool{"manual": true, "shell": true, "intake": true}
+var builtinWorkers = map[string]bool{"manual": true, "shell": true, "exec": true, "intake": true}
 var gitPreflight = GitPreflight
 
 func (e *Engine) validateTemplate(runID string, pl *Pipeline, stages []store.StageRun) error {
