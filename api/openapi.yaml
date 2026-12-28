@@ -100,6 +100,36 @@ paths:
       responses:
         "201": { description: Dependency recorded }
         "409": { $ref: "#/components/responses/Error" }
+  /v1/attention:
+    get:
+      summary: List runs requiring operator attention
+      operationId: listAttention
+      responses:
+        "200":
+          description: Approval requests, failed checks, failed runs, and exhausted repairs
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AttentionList" }
+  /v1/runs/{id}/diff:
+    get:
+      summary: Get the bounded candidate diff
+      operationId: getRunDiff
+      parameters:
+        - $ref: "#/components/parameters/RunID"
+      responses:
+        "200":
+          description: Candidate diff used for review; complete is false when unavailable or truncated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [base_sha, candidate_sha, complete, diff]
+                properties:
+                  base_sha: { type: string }
+                  candidate_sha: { type: string }
+                  complete: { type: boolean }
+                  diff: { type: string }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/pipelines:
     get:
       summary: List known pipeline template IDs
@@ -442,6 +472,22 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
   schemas:
+    AttentionList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [run_id, repo, status, reasons]
+            properties:
+              run_id: { type: string }
+              repo: { type: string }
+              status: { type: string }
+              current_stage: { type: string }
+              updated_at: { type: string, format: date-time }
+              reasons: { type: array, items: { type: string } }
     QueueList:
       type: object
       required: [paused, entries]

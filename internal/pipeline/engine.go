@@ -1246,7 +1246,47 @@ func (e *Engine) Approve(runID, stageID, message string) error {
 				return errors.New(reason)
 			}
 			if run.CheckedSHA != run.CandidateSHA && !skippedTestStage(stages) {
-				return fmt.Errorf("cannot approve candidate %s: checked commit is %s", run.CandidateSHA, run.CheckedSHA)
+				reason := fmt.Sprintf("cannot approve candidate %s: checked commit is %s; resume to reverify", run.CandidateSHA, run.CheckedSHA)
+				if err := e.closeApprovalWait(&sr); err != nil {
+					return fmt.Errorf("close approval wait for %s: %w", stageID, err)
+				}
+				run.CheckedSHA = ""
+				run.ApprovedSHA = ""
+				run.DeliveredSHA = ""
+				if err := e.Store.UpdateRunCommits(runID, run); err != nil {
+					return fmt.Errorf("invalidate stale check evidence: %w", err)
+				}
+				resumeAtTest := false
+				for i := range stages {
+					if stages[i].StageID == "test" {
+						stages[i].Status = store.StageStatusFailed
+						stages[i].Summary = &reason
+						if err := e.Store.UpdateStage(stages[i]); err != nil {
+							return err
+						}
+						resumeAtTest = true
+						break
+					}
+				}
+				if !resumeAtTest {
+					sr.Status = store.StageStatusFailed
+					sr.Summary = &reason
+					if err := e.Store.UpdateStage(sr); err != nil {
+						return err
+					}
+				} else {
+					sr.Status = store.StageStatusSkipped
+					if err := e.Store.UpdateStage(sr); err != nil {
+						return err
+					}
+				}
+				if err := e.skipRemaining(runID); err != nil {
+					return err
+				}
+				if err := e.Store.UpdateRunStatus(runID, store.RunStatusFailed); err != nil {
+					return err
+				}
+				return errors.New(reason)
 			}
 			run.ApprovedSHA = run.CandidateSHA
 			if err := e.Store.UpdateRunCommits(runID, run); err != nil {

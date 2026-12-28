@@ -757,6 +757,47 @@ func TestApprovalRejectsBranchMovedWhileBlocked(t *testing.T) {
 	}
 }
 
+func TestApprovalWithMismatchedCheckSHAFailsRunAndAllowsReverification(t *testing.T) {
+	dir := setupRepoWithOrigin(t, "shuttle/issue-42")
+	eng, _ := newTestEngine(t, map[string]worker.Result{"implement": {Status: worker.StatusSucceeded, Summary: "implemented"}, "test": {Status: worker.StatusSucceeded, Summary: "tests passed"}})
+	eng.Cfg.Test.Command = []string{"echo", "check"}
+	pl := &Pipeline{ID: "pr-factory", Stages: []Stage{{ID: "implement", Worker: "fake"}, {ID: "test", Worker: "fake", DependsOn: []string{"implement"}}, {ID: "approve_pr", Worker: "manual", DependsOn: []string{"test"}}}}
+	runID, err := eng.StartRun(context.Background(), StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: dir, IssueRef: "acme/widget#42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	run, err := eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.CheckedSHA = "stale-check"
+	if err := eng.Store.UpdateRunCommits(runID, run); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Approve(runID, "approve_pr", "approve"); err == nil || !strings.Contains(err.Error(), "resume to reverify") {
+		t.Fatalf("Approve error=%v", err)
+	}
+	run, err = eng.Store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != store.RunStatusFailed || run.CheckedSHA != "" || run.ApprovedSHA != "" {
+		t.Fatalf("run=%+v", run)
+	}
+	if stageMap(t, eng, runID)["test"].Status != store.StageStatusFailed {
+		t.Fatal("test stage was not failed for reverify")
+	}
+	if err := eng.ResumePrepare(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	if stageMap(t, eng, runID)["test"].Status != store.StageStatusReady {
+		t.Fatal("resume did not restart verification")
+	}
+}
+
 func advanceRemoteBranch(t *testing.T, dir, branch string) {
 	t.Helper()
 	repository, err := gogit.PlainOpen(dir)

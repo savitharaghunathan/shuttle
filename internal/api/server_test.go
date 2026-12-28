@@ -1685,6 +1685,25 @@ func TestDurableQueuePreservesBlockedApproval(t *testing.T) {
 	}
 }
 
+func TestAttentionAndCandidateDiffRoutes(t *testing.T) {
+	env := newRecoveryTestEnv(t, map[string]worker.Result{"build": {Status: worker.StatusSucceeded, Summary: "built"}})
+	env.engine.TemplateLoader = func(id string) (*pipeline.Pipeline, error) {
+		return &pipeline.Pipeline{ID: id, Stages: []pipeline.Stage{{ID: "build"}, {ID: "gate", Worker: "manual", DependsOn: []string{"build"}}}}, nil
+	}
+	id, status := env.createRun(`{"template_id":"demo"}`)
+	if status != string(store.RunStatusBlocked) {
+		t.Fatalf("run status=%s", status)
+	}
+	attention := env.get("/v1/attention")
+	if attention.Code != http.StatusOK || !strings.Contains(attention.Body.String(), "approval required") || !strings.Contains(attention.Body.String(), id) {
+		t.Fatalf("attention status=%d body=%s", attention.Code, attention.Body.String())
+	}
+	diff := env.get("/v1/runs/" + id + "/diff")
+	if diff.Code != http.StatusOK || !strings.Contains(diff.Body.String(), `"complete":false`) || !strings.Contains(diff.Body.String(), "Candidate diff unavailable") {
+		t.Fatalf("diff status=%d body=%s", diff.Code, diff.Body.String())
+	}
+}
+
 func TestRetryAsyncReturns201BeforeCompletion(t *testing.T) {
 	dir := t.TempDir()
 	s, err := store.Open(filepath.Join(dir, "shuttle.db"))

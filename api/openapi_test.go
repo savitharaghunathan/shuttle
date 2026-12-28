@@ -24,7 +24,7 @@ func TestOpenAPIDocumentsMultiRepo(t *testing.T) {
 	if _, ok := doc.Paths["/v1/repos"]; !ok {
 		t.Fatal("/v1/repos missing from openapi.yaml")
 	}
-	for _, path := range []string{"/v1/queue", "/v1/queue/pause", "/v1/queue/resume", "/v1/queue/drain", "/v1/queue/{id}/cancel", "/v1/queue/{id}/dependencies"} {
+	for _, path := range []string{"/v1/queue", "/v1/queue/pause", "/v1/queue/resume", "/v1/queue/drain", "/v1/queue/{id}/cancel", "/v1/queue/{id}/dependencies", "/v1/attention", "/v1/runs/{id}/diff"} {
 		if _, ok := doc.Paths[path]; !ok {
 			t.Fatalf("%s missing from openapi.yaml", path)
 		}

@@ -258,6 +258,13 @@ func candidateReviewDiff(ctx context.Context, run store.Run) (string, bool, erro
 	return out.String(), !statTruncated && !pathsTruncated, nil
 }
 
+// CandidateDiff returns the bounded diff used by automated review for display
+// in the local dashboard. Complete is false when relevant diff metadata or text
+// was unavailable or truncated.
+func CandidateDiff(ctx context.Context, run store.Run) (text string, complete bool, err error) {
+	return candidateReviewDiff(ctx, run)
+}
+
 func gitReviewOutput(ctx context.Context, limit int, repo string, args ...string) (string, bool, error) {
 	full := append([]string{"-C", repo}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
