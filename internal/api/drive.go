@@ -51,8 +51,12 @@ func (s *Server) scheduleDrive(reqCtx context.Context, eng *pipeline.Engine, run
 	if s.queue != nil {
 		for _, repo := range s.repos.all() {
 			if repo.Engine == eng {
-				if err:=s.queue.enqueue(repo,runID);err!=nil{return err}
-				if wait{return s.queue.waitRun(reqCtx,repo,runID)}
+				if err := s.queue.enqueue(repo, runID); err != nil {
+					return err
+				}
+				if wait {
+					return s.queue.waitRun(reqCtx, repo, runID)
+				}
 				return nil
 			}
 		}
