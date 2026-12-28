@@ -1,10 +1,45 @@
 package eval
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+type deterministicExecutor struct{ calls [][2]string }
+
+func (e *deterministicExecutor) Execute(_ context.Context, fixture Fixture, workflow string) (Record, error) {
+	e.calls = append(e.calls, [2]string{fixture.ID, workflow})
+	accepted := fixture.ID != "ambiguous-request"
+	return Record{FixtureID: fixture.ID, FixtureVersion: fixture.Version, StartingRevision: fixture.StartingRevision, Agent: "fake", Model: "deterministic", Workflow: workflow, Budget: 4, Attempts: 1, Accepted: accepted, ActiveSeconds: 10, Failure: "expected clarification"}, nil
+}
+
+func TestCompareRunsSamePinnedInputsThroughBothWorkflows(t *testing.T) {
+	fixtures := []Fixture{
+		{ID: "bug-fix", Version: 1, StartingRevision: "fixture-v1", Task: "fix", AcceptanceChecks: []string{"check"}},
+		{ID: "ambiguous-request", Version: 1, StartingRevision: "fixture-v1", Task: "clarify", AcceptanceChecks: []string{"check"}},
+	}
+	executor := &deterministicExecutor{}
+	records, err := Compare(context.Background(), fixtures, []string{"fast-pr", "full-sdlc"}, executor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 4 || len(executor.calls) != 4 {
+		t.Fatalf("records=%d calls=%v", len(records), executor.calls)
+	}
+	fast, err := Summarize(records[:2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := Summarize(records[2:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fast.Accepted != full.Accepted || fast.Runs != full.Runs || len(fast.Failures) != len(full.Failures) {
+		t.Fatalf("same fixtures produced incomparable denominators: fast=%+v full=%+v", fast, full)
+	}
+}
 
 func TestPinnedFixtureSetAndWorkflowReport(t *testing.T) {
 	f, err := os.Open(filepath.Join("fixtures", "v1.json"))

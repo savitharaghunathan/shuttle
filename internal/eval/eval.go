@@ -3,6 +3,7 @@
 package eval
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +53,40 @@ type Report struct {
 	KnownCostUSD               *float64 `json:"known_cost_usd"`
 	UnknownCosts               int      `json:"unknown_costs"`
 	Failures                   []string `json:"failures"`
+}
+
+// Executor runs one pinned fixture through one named workflow. Implementations
+// should use an isolated workspace and must not publish changes.
+type Executor interface {
+	Execute(context.Context, Fixture, string) (Record, error)
+}
+
+// Compare runs the exact same fixtures through each requested workflow and
+// returns records for every fixture/workflow pair, including failures.
+func Compare(ctx context.Context, fixtures []Fixture, workflows []string, executor Executor) ([]Record, error) {
+	if len(fixtures) == 0 || len(workflows) < 2 || executor == nil {
+		return nil, errors.New("comparison requires fixtures, at least two workflows, and an executor")
+	}
+	var records []Record
+	for _, workflow := range workflows {
+		if workflow == "" {
+			return nil, errors.New("workflow name is empty")
+		}
+		for _, fixture := range fixtures {
+			record, err := executor.Execute(ctx, fixture, workflow)
+			if err != nil {
+				return nil, fmt.Errorf("run fixture %s with workflow %s: %w", fixture.ID, workflow, err)
+			}
+			if record.FixtureID != fixture.ID || record.FixtureVersion != fixture.Version || record.StartingRevision != fixture.StartingRevision || record.Workflow != workflow {
+				return nil, fmt.Errorf("executor returned mismatched provenance for fixture %s workflow %s", fixture.ID, workflow)
+			}
+			if record.Publication {
+				return nil, fmt.Errorf("executor enabled publication for fixture %s workflow %s", fixture.ID, workflow)
+			}
+			records = append(records, record)
+		}
+	}
+	return records, nil
 }
 
 func ReadFixtures(r io.Reader) ([]Fixture, error) {
