@@ -20,6 +20,7 @@ import (
 	"github.com/savitharaghunathan/shuttle/internal/inputlimit"
 	"github.com/savitharaghunathan/shuttle/internal/issue"
 	"github.com/savitharaghunathan/shuttle/internal/pipeline"
+	"github.com/savitharaghunathan/shuttle/internal/queue"
 	"github.com/savitharaghunathan/shuttle/internal/runinput"
 	"github.com/savitharaghunathan/shuttle/internal/store"
 	"github.com/savitharaghunathan/shuttle/internal/ui"
@@ -27,6 +28,9 @@ import (
 
 type Options struct {
 	PipelineIDs []string
+	Queue       *queue.Store
+	QueueLimits queue.Limits
+	Context     context.Context
 	// FetchSpec overrides the gh issue fetch. Leave nil in production.
 	FetchSpec func(ctx context.Context, owner, name string, number int) (string, error)
 }
@@ -37,6 +41,7 @@ type Server struct {
 	fetchSpec   func(ctx context.Context, owner, name string, number int) (string, error)
 	driveMu     sync.Mutex
 	driving     map[string]struct{}
+	queue       *queueManager
 }
 
 // NewHandler serves every repo in repos. Errored repos stay in the set so
@@ -47,10 +52,27 @@ func NewHandler(repos []*RepoEngine, opts Options) http.Handler {
 		pipelineIDs: append([]string(nil), opts.PipelineIDs...),
 		fetchSpec:   opts.FetchSpec,
 	}
+	if opts.Queue != nil {
+		queueCtx := opts.Context
+		if queueCtx == nil {
+			queueCtx = context.Background()
+		}
+		limits := opts.QueueLimits
+		if limits.Global == 0 {
+			limits = queue.DefaultLimits()
+		}
+		s.queue = newQueueManager(queueCtx, opts.Queue, s.repos, limits)
+	}
 
 	r := chi.NewRouter()
 	// Note: register the list route before the parameterized {id} route.
 	r.Get("/v1/repos", s.listRepos)
+	r.Get("/v1/queue", s.listQueue)
+	r.Post("/v1/queue/pause", s.pauseQueue)
+	r.Post("/v1/queue/resume", s.resumeQueue)
+	r.Post("/v1/queue/drain", s.drainQueue)
+	r.Post("/v1/queue/{id}/cancel", s.cancelQueueEntry)
+	r.Post("/v1/queue/{id}/dependencies", s.addQueueDependency)
 	r.Get("/v1/runs", s.listRuns)
 	r.Post("/v1/runs", s.createRun)
 	r.Get("/v1/runs/{id}", s.getRun)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/savitharaghunathan/shuttle/internal/config"
 	"github.com/savitharaghunathan/shuttle/internal/inputlimit"
 	"github.com/savitharaghunathan/shuttle/internal/pipeline"
+	"github.com/savitharaghunathan/shuttle/internal/queue"
 	"github.com/savitharaghunathan/shuttle/internal/store"
 	"github.com/savitharaghunathan/shuttle/internal/worker"
 	"github.com/savitharaghunathan/shuttle/internal/worker/workertest"
@@ -63,6 +65,7 @@ type recoveryTestEnv struct {
 	handler http.Handler
 	store   *store.Store
 	reg     *worker.Registry
+	engine  *pipeline.Engine
 }
 
 func newRecoveryTestEnv(t *testing.T, results map[string]worker.Result) *recoveryTestEnv {
@@ -99,6 +102,7 @@ func newRecoveryTestEnv(t *testing.T, results map[string]worker.Result) *recover
 		handler: api.NewHandler(testRepos(eng, dir), api.Options{PipelineIDs: []string{"demo"}}),
 		store:   s,
 		reg:     reg,
+		engine:  eng,
 	}
 }
 
@@ -1476,6 +1480,209 @@ func TestDriveSingleFlightConflict(t *testing.T) {
 
 	close(release)
 	pollRunStatus(t, env, created.ID, string(store.RunStatusSucceeded), 3*time.Second)
+}
+
+func TestDurableQueuePausesAndDrivesAPICreatedRuns(t *testing.T) {
+	env := newRecoveryTestEnv(t, map[string]worker.Result{"build": {Status: worker.StatusSucceeded, Summary: "done"}})
+	q, err := queue.Open(filepath.Join(env.dir, "queue.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = q.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := q.SetPaused(true); err != nil {
+		t.Fatal(err)
+	}
+	env.handler = api.NewHandler(testRepos(env.engine, env.dir), api.Options{PipelineIDs: []string{"demo"}, Queue: q, Context: ctx})
+
+	rec := env.post("/v1/runs", `{"template_id":"demo"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	list := httptest.NewRecorder()
+	env.handler.ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/queue", nil))
+	if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), `"state":"queued"`) {
+		t.Fatalf("queue list status=%d body=%s", list.Code, list.Body.String())
+	}
+	resume := env.post("/v1/queue/resume", "")
+	if resume.Code != http.StatusOK {
+		t.Fatalf("queue resume status=%d body=%s", resume.Code, resume.Body.String())
+	}
+	pollRunStatus(t, env, created.ID, string(store.RunStatusSucceeded), 3*time.Second)
+	deadline := time.Now().Add(3 * time.Second)
+	doneQueue := false
+	for time.Now().Before(deadline) {
+		entries, err := q.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) == 1 && entries[0].State == queue.Done {
+			doneQueue = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !doneQueue {
+		entries, _ := q.List()
+		t.Fatalf("queue did not finish: %+v", entries)
+	}
+	waited := env.post("/v1/runs?wait=1", `{"template_id":"demo"}`)
+	if waited.Code != http.StatusCreated || !strings.Contains(waited.Body.String(), `"status":"succeeded"`) {
+		t.Fatalf("wait create status=%d body=%s", waited.Code, waited.Body.String())
+	}
+	drain := env.post("/v1/queue/drain", "")
+	if drain.Code != http.StatusOK || !strings.Contains(drain.Body.String(), `"drained":true`) {
+		t.Fatalf("drain status=%d body=%s", drain.Code, drain.Body.String())
+	}
+	cancelled := env.post("/v1/runs", `{"template_id":"demo"}`)
+	if cancelled.Code != http.StatusCreated {
+		t.Fatalf("queued create status=%d body=%s", cancelled.Code, cancelled.Body.String())
+	}
+	var pending struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(cancelled.Body.Bytes(), &pending); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := q.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var queuedID int64
+	for _, e := range entries {
+		if e.RunID == pending.ID {
+			queuedID = e.ID
+		}
+	}
+	if queuedID == 0 {
+		t.Fatal("pending run has no queue entry")
+	}
+	cancelResp := env.post(fmt.Sprintf("/v1/queue/%d/cancel", queuedID), "")
+	if cancelResp.Code != http.StatusOK {
+		t.Fatalf("queue cancel status=%d body=%s", cancelResp.Code, cancelResp.Body.String())
+	}
+	run, err := env.store.GetRun(pending.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != store.RunStatusCancelled {
+		t.Fatalf("run status=%s want cancelled", run.Status)
+	}
+}
+
+func TestDurableQueueRecoversExpiredRunLease(t *testing.T) {
+	env := newRecoveryTestEnv(t, map[string]worker.Result{"build": {Status: worker.StatusSucceeded, Summary: "recovered"}})
+	pl, err := env.engine.TemplateLoader("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID, err := env.engine.StartRun(context.Background(), pipeline.StartParams{TemplateID: "demo", Pipeline: pl, CWD: env.dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := env.store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.UpdateRunStatus(runID, store.RunStatusRunning); err != nil {
+		t.Fatal(err)
+	}
+	stages, err := env.store.GetStageRuns(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stages[0].Status = store.StageStatusRunning
+	if err := env.store.UpdateStage(stages[0]); err != nil {
+		t.Fatal(err)
+	}
+	q, err := queue.Open(filepath.Join(env.dir, "queue.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = q.Close() })
+	entry, _, err := q.Enqueue("acme/widget", runID, run.ReservedBranch, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().UTC().Add(-time.Minute)
+	if _, ok, err := q.Claim("dead-process/1", old, time.Second, 1, 1, 1); err != nil || !ok {
+		t.Fatalf("claim stale lease ok=%v err=%v", ok, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	env.handler = api.NewHandler(testRepos(env.engine, env.dir), api.Options{Queue: q, Context: ctx})
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		run, err := env.store.GetRun(runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.Status == store.RunStatusSucceeded {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	run, err = env.store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != store.RunStatusSucceeded {
+		stages, _ := env.store.GetStageRuns(runID)
+		qentry, _ := q.Get(entry.ID)
+		t.Fatalf("run status=%s stages=%+v queue=%+v", run.Status, stages, qentry)
+	}
+	got, err := q.Get(entry.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != queue.Done {
+		t.Fatalf("queue state=%s want done; last error=%s", got.State, got.LastError)
+	}
+}
+
+func TestDurableQueuePreservesBlockedApproval(t *testing.T) {
+	env := newRecoveryTestEnv(t, map[string]worker.Result{"build": {Status: worker.StatusSucceeded, Summary: "built"}, "after": {Status: worker.StatusSucceeded, Summary: "after gate"}})
+	env.engine.TemplateLoader = func(id string) (*pipeline.Pipeline, error) {
+		return &pipeline.Pipeline{ID: id, Stages: []pipeline.Stage{{ID: "build"}, {ID: "gate", Worker: "manual", DependsOn: []string{"build"}}, {ID: "after", DependsOn: []string{"gate"}}}}, nil
+	}
+	q, err := queue.Open(filepath.Join(env.dir, "queue.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = q.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	env.handler = api.NewHandler(testRepos(env.engine, env.dir), api.Options{Queue: q, Context: ctx})
+	created, status := env.createRun(`{"template_id":"demo"}`)
+	if status != string(store.RunStatusBlocked) {
+		t.Fatalf("create status=%s", status)
+	}
+	entries, err := q.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].State != queue.Blocked {
+		t.Fatalf("blocked queue entries=%+v", entries)
+	}
+	approved := env.post("/v1/runs/"+created+"/approve", `{"stage_id":"gate"}`)
+	if approved.Code != http.StatusAccepted {
+		t.Fatalf("approve status=%d body=%s", approved.Code, approved.Body.String())
+	}
+	pollRunStatus(t, env, created, string(store.RunStatusSucceeded), 3*time.Second)
+	entries, err = q.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].State != queue.Done {
+		t.Fatalf("completed queue entries=%+v", entries)
+	}
 }
 
 func TestRetryAsyncReturns201BeforeCompletion(t *testing.T) {

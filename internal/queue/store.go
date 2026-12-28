@@ -38,13 +38,17 @@ type Entry struct {
 
 type Store struct{ db *sql.DB }
 
+type Limits struct{ Global, Repo, Branch int }
+
+func DefaultLimits() Limits { return Limits{Global: 4, Repo: 1, Branch: 1} }
+
 func Open(path string) (*Store, error) {
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, fmt.Errorf("open queue database: %w", err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(`PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;
+	if _, err := db.Exec(`PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS queue_entries (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  repo TEXT NOT NULL,
@@ -90,7 +94,7 @@ func (s *Store) Enqueue(repo, runID, branch string, priority int) (Entry, bool, 
 		if err := s.db.QueryRow(`SELECT state FROM queue_entries WHERE repo=? AND run_id=?`, repo, runID).Scan(&state); err != nil {
 			return Entry{}, false, err
 		}
-		if state == Failed || state == Cancelled {
+		if state == Blocked || state == Failed || state == Cancelled {
 			_, err = s.db.Exec(`UPDATE queue_entries SET state=?,priority=?,branch=?,last_error='',updated_at=? WHERE repo=? AND run_id=?`, string(Queued), priority, branch, stamp(now), repo, runID)
 			if err != nil {
 				return Entry{}, false, fmt.Errorf("requeue run: %w", err)
@@ -118,6 +122,14 @@ func (s *Store) Get(id int64) (Entry, error) {
 	e.CreatedAt = parseTime(created)
 	e.UpdatedAt = parseTime(updated)
 	return e, nil
+}
+
+func (s *Store) GetByRun(repo, runID string) (Entry, error) {
+	var id int64
+	if err := s.db.QueryRow(`SELECT id FROM queue_entries WHERE repo=? AND run_id=?`, repo, runID).Scan(&id); err != nil {
+		return Entry{}, err
+	}
+	return s.Get(id)
 }
 
 func (s *Store) List() ([]Entry, error) {
@@ -153,12 +165,15 @@ func (s *Store) List() ([]Entry, error) {
 	return out, nil
 }
 
-func (s *Store) Claim(owner string, now time.Time, lease time.Duration, globalLimit, repoLimit int) (Entry, bool, error) {
+func (s *Store) Claim(owner string, now time.Time, lease time.Duration, globalLimit, repoLimit, branchLimit int) (Entry, bool, error) {
 	if globalLimit < 1 {
 		globalLimit = 1
 	}
 	if repoLimit < 1 {
 		repoLimit = 1
+	}
+	if branchLimit < 1 {
+		branchLimit = 1
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -178,6 +193,9 @@ func (s *Store) Claim(owner string, now time.Time, lease time.Duration, globalLi
 	if _, err := tx.Exec(`UPDATE queue_entries SET state=?,owner='',lease_until='',last_error='execution lease expired; recovered after restart',updated_at=? WHERE state=? AND lease_until<=?`, string(Queued), cutoff, string(Claimed), cutoff); err != nil {
 		return Entry{}, false, err
 	}
+	if _, err := tx.Exec(`UPDATE queue_entries SET state=?,last_error='dependency did not complete successfully',updated_at=? WHERE state=? AND EXISTS (SELECT 1 FROM queue_dependencies d JOIN queue_entries dep ON dep.id=d.depends_on WHERE d.entry_id=queue_entries.id AND dep.state IN ('failed','cancelled'))`, string(Failed), cutoff, string(Queued)); err != nil {
+		return Entry{}, false, err
+	}
 	var active int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM queue_entries WHERE state=? AND lease_until>?`, string(Claimed), cutoff).Scan(&active); err != nil {
 		return Entry{}, false, err
@@ -185,13 +203,13 @@ func (s *Store) Claim(owner string, now time.Time, lease time.Duration, globalLi
 	if active >= globalLimit {
 		return Entry{}, false, nil
 	}
-	rows, err := tx.Query(`SELECT id,repo,run_id,branch,priority FROM queue_entries q WHERE state=? AND NOT EXISTS (SELECT 1 FROM queue_entries a WHERE a.state=? AND a.lease_until>? AND (a.repo=q.repo OR (q.branch<>'' AND a.repo=q.repo AND a.branch=q.branch))) AND (SELECT COUNT(*) FROM queue_entries a WHERE a.state=? AND a.lease_until>? AND a.repo=q.repo) < ? AND NOT EXISTS (SELECT 1 FROM queue_dependencies d JOIN queue_entries dep ON dep.id=d.depends_on WHERE d.entry_id=q.id AND dep.state<>'done') ORDER BY priority DESC,id ASC`, string(Queued), string(Claimed), cutoff, string(Claimed), cutoff, repoLimit)
+	rows, err := tx.Query(`SELECT id,repo,run_id,branch,priority,last_error FROM queue_entries q WHERE state=? AND (SELECT COUNT(*) FROM queue_entries a WHERE a.state=? AND a.lease_until>? AND a.repo=q.repo) < ? AND (q.branch='' OR (SELECT COUNT(*) FROM queue_entries a WHERE a.state=? AND a.lease_until>? AND a.repo=q.repo AND a.branch=q.branch) < ?) AND NOT EXISTS (SELECT 1 FROM queue_dependencies d JOIN queue_entries dep ON dep.id=d.depends_on WHERE d.entry_id=q.id AND dep.state<>'done') ORDER BY priority DESC,id ASC`, string(Queued), string(Claimed), cutoff, repoLimit, string(Claimed), cutoff, branchLimit)
 	if err != nil {
 		return Entry{}, false, err
 	}
 	var e Entry
 	if rows.Next() {
-		err = rows.Scan(&e.ID, &e.Repo, &e.RunID, &e.Branch, &e.Priority)
+		err = rows.Scan(&e.ID, &e.Repo, &e.RunID, &e.Branch, &e.Priority, &e.LastError)
 	} else {
 		err = rows.Err()
 	}
@@ -259,6 +277,51 @@ func (s *Store) SetPaused(paused bool) error {
 	}
 	_, err := s.db.Exec(`UPDATE queue_settings SET value=? WHERE key='paused'`, v)
 	return err
+}
+
+func (s *Store) Cancel(id int64) error {
+	res, err := s.db.Exec(`UPDATE queue_entries SET state=?,owner='',lease_until='',updated_at=? WHERE id=? AND state=?`, string(Cancelled), stamp(time.Now().UTC()), id, string(Queued))
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n != 1 {
+		return errors.New("only queued entries can be cancelled")
+	}
+	return nil
+}
+
+func (s *Store) AddDependency(entryID, dependsOnID int64) error {
+	if entryID == dependsOnID {
+		return errors.New("queue entry cannot depend on itself")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var state State
+	if err := tx.QueryRow(`SELECT state FROM queue_entries WHERE id=?`, entryID).Scan(&state); err != nil {
+		return err
+	}
+	if state != Queued {
+		return errors.New("dependencies can only be added to queued entries")
+	}
+	var exists int
+	if err := tx.QueryRow(`SELECT 1 FROM queue_entries WHERE id=?`, dependsOnID).Scan(&exists); err != nil {
+		return fmt.Errorf("dependency entry %d: %w", dependsOnID, err)
+	}
+	var cycle int
+	if err := tx.QueryRow(`WITH RECURSIVE descendants(id) AS (SELECT depends_on FROM queue_dependencies WHERE entry_id=? UNION SELECT d.depends_on FROM queue_dependencies d JOIN descendants x ON d.entry_id=x.id) SELECT EXISTS(SELECT 1 FROM descendants WHERE id=?)`, dependsOnID, entryID).Scan(&cycle); err != nil {
+		return err
+	}
+	if cycle != 0 {
+		return errors.New("queue dependency would create a cycle")
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO queue_dependencies(entry_id,depends_on) VALUES(?,?)`, entryID, dependsOnID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 func (s *Store) Paused() (bool, error) {
 	var v string
