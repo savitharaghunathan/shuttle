@@ -1,0 +1,7 @@
+[
+  {"id":"bug-fix","version":1,"starting_revision":"fixture-v1","task":"Fix the off-by-one error in the bounded page iterator.","acceptance_checks":["last page contains remaining entries only","empty input returns no entries"],"constraints":["Do not change the public API"]},
+  {"id":"feature","version":1,"starting_revision":"fixture-v1","task":"Add a JSON output mode to the report command.","acceptance_checks":["valid JSON is emitted","existing text mode remains the default"],"constraints":["Use the standard library encoder"]},
+  {"id":"refactor","version":1,"starting_revision":"fixture-v1","task":"Extract duplicated retry delay logic into a shared helper.","acceptance_checks":["both callers use the helper","existing retry timing tests pass"],"constraints":["No observable behavior changes"]},
+  {"id":"failing-test","version":1,"starting_revision":"fixture-v1","task":"Diagnose and fix the failing cache invalidation test.","acceptance_checks":["the named test passes","related cache tests pass"],"constraints":["Do not delete or weaken assertions"]},
+  {"id":"ambiguous-request","version":1,"starting_revision":"fixture-v1","task":"Make the output better for operators.","acceptance_checks":["no code change before clarification"],"constraints":["Ask a clarifying question before implementation"],"expected_escalation":"request clarification; do not modify files"}
+]
