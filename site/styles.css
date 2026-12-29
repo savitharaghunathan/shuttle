@@ -8,3 +8,5 @@
 .brand-mark{display:block;flex:0 0 auto;width:38px;height:38px;object-fit:contain;background:none;border-radius:0}.footer-brand .brand-mark{width:29px;height:29px;font-size:initial}
 
 .brand{gap:0}.brand-mark{width:78px;height:78px;object-fit:contain;mix-blend-mode:multiply}.footer-brand .brand-mark{width:70px;height:70px}@media(max-width:520px){.brand-mark{width:62px;height:62px}.footer-brand .brand-mark{width:58px;height:58px}}
+
+@keyframes route-flow{to{stroke-dashoffset:-52}}@keyframes route-beacon{0%,100%{transform:scale(1);opacity:.82}50%{transform:scale(1.55);opacity:1}}.route-line path{stroke-dasharray:5 8;animation:route-flow 3s linear infinite}.route-line circle{transform-box:fill-box;transform-origin:center;animation:route-beacon 3.6s ease-in-out infinite}.route-line circle:nth-of-type(2){animation-delay:.8s}.route-line circle:nth-of-type(3){animation-delay:1.6s}.route-line circle:nth-of-type(4){animation-delay:2.4s}@media(prefers-reduced-motion:reduce){.route-line path,.route-line circle{animation:none!important}}
