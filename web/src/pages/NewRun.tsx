@@ -10,11 +10,15 @@ type CreatedRun = {
   id: string;
 };
 
+type RepoList = { repos: { repo: string; status: "ready" | "error"; error?: string }[] };
+
 export default function NewRun() {
   const navigate = useNavigate();
   const [pipelines, setPipelines] = useState<{ id: string }[]>([]);
+  const [repos, setRepos] = useState<RepoList["repos"]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [templateId, setTemplateId] = useState("");
+  const [selectedRepo, setSelectedRepo] = useState("");
   const [issueUrl, setIssueUrl] = useState("");
   const [specPath, setSpecPath] = useState("");
   const [headless, setHeadless] = useState(false);
@@ -48,6 +52,19 @@ export default function NewRun() {
     };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    apiGet<RepoList>("/v1/repos").then((data) => {
+      if (cancelled) return;
+      const list = data.repos ?? [];
+      setRepos(list);
+      setSelectedRepo((prev) => prev || list.find((repo) => repo.status === "ready")?.repo || "");
+    }).catch((err) => {
+      if (!cancelled) setLoadError(err instanceof Error ? err.message : String(err));
+    });
+    return () => { cancelled = true; };
+  }, []);
+
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     const issue = issueUrl.trim();
@@ -62,6 +79,10 @@ export default function NewRun() {
       setError("Select a template.");
       return;
     }
+    if (hasSpec && !selectedRepo) {
+      setError("Select a ready repository for this spec.");
+      return;
+    }
 
     setSubmitting(true);
     setError(null);
@@ -71,6 +92,7 @@ export default function NewRun() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           template_id: templateId,
+          repo: hasSpec ? selectedRepo : undefined,
           issue_url: issue || undefined,
           spec_path: spec || undefined,
           headless,
@@ -117,6 +139,16 @@ export default function NewRun() {
               </option>
             ))}
           </select>
+        </label>
+
+        <label className="field">
+          <span className="field-label">Repository</span>
+          <select value={selectedRepo} onChange={(e) => setSelectedRepo(e.target.value)} disabled={submitting || repos.length === 0}>
+            {repos.length === 0 && <option value="">No registered repositories</option>}
+            {repos.map((repo) => <option key={repo.repo} value={repo.repo} disabled={repo.status !== "ready"}>{repo.repo}{repo.status === "error" ? ` — unavailable: ${repo.error ?? "load error"}` : ""}</option>)}
+          </select>
+          {repos.some((repo) => repo.status === "error") && <span className="field-help">Unavailable repositories are disabled. Check the repo path and restart <code>shuttle serve</code>.</span>}
+          {issueUrl.trim() !== "" && <span className="field-help">Issue URLs choose their repository from the URL.</span>}
         </label>
 
         <label className="field">

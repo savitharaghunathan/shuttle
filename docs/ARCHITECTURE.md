@@ -8,7 +8,7 @@ Shuttle is a local-first AI software factory control plane written in Go (`githu
 
 Both entrypoints—the Cobra CLI (`shuttle`) and the localhost HTTP server + embedded React dashboard (`shuttle serve` on `127.0.0.1:8080`)—share the same input resolver, DAG engine, worker registry, and SQLite stores.
 
-`shuttle serve` loads every repo in the global registry at startup and builds one engine and one store per repo. Create requests pick the target repo with `repo` (or the issue's repo), and run-scoped routes find the owning repo by run id across stores. A repo that cannot load is reported as errored on `GET /v1/repos` and does not stop the others. The CLI still drives one engine for its working directory.
+`shuttle serve` loads every repo in the global registry at startup and builds one engine and one store per repo. Async requests enter the durable global queue at `$SHUTTLE_HOME/queue.db`; leased entries are dispatched under global, repo, and branch concurrency limits. Create requests pick the target repo with `repo` (or the issue's repo), and run-scoped routes find the owning repo by run id across stores. A repo that cannot load is reported as errored on `GET /v1/repos` and does not stop the others. The CLI still drives one engine for its working directory unless an existing run is explicitly queued.
 
 ```mermaid
 flowchart TB
@@ -26,7 +26,7 @@ flowchart TB
     end
 
     subgraph State["Local State"]
-        GLOBAL["Global Home ~/.shuttle<br/>config.yaml + registry.db + repos/<br/>(internal/home, internal/config, internal/registry)"]
+        GLOBAL["Global Home ~/.shuttle<br/>config.yaml + registry.db + queue.db + repos/<br/>(internal/home, internal/config, internal/registry, internal/queue)"]
         REPOSTORE["Per-Repo State {repo}/.shuttle<br/>shuttle.db + runs/{id}/<br/>(internal/store, internal/artifact)"]
         REPOCFG["Repo Config & Checkout<br/>shuttle.yaml + pipelines/<br/>(internal/config, internal/repo)"]
     end
@@ -41,7 +41,7 @@ flowchart TB
     CLI --> RI
     HTTP --> RI
     CLI --> ENG
-    HTTP -->|"single-flight async drive<br/>or ?wait=1"| ENG
+    HTTP -->|"durable queue<br/>or ?wait=1"| ENG
 
     RI --> GLOBAL
     RI -->|"gh issue view"| GH

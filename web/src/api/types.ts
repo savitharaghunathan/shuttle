@@ -10,6 +10,7 @@ export type Stage = {
 
 export type Run = {
   id: string;
+  repo: string;
   template_id: string;
   status: string;
   cwd: string;
@@ -23,6 +24,27 @@ export type Run = {
   updated_at: string;
   current_stage: string;
   outputs_mode?: string;
+  delivery_mode: string;
+  base_sha?: string;
+  candidate_sha?: string;
+  checked_sha?: string;
+  approved_sha?: string;
+  delivered_sha?: string;
+  verification_results?: VerificationResult[];
+  verification_diff?: VerificationDiff;
+  review_results?: ReviewResult[];
+  budget: BudgetSnapshot;
+  worker_attempts: WorkerAttempt[];
   warnings?: string[];
   stages: Stage[];
 };
+
+export type RepoStatus = { repo: string; path: string; status: "ready" | "error"; error?: string };
+export type VerificationResult = { check_name: string; phase: string; outcome: string; classification?: string; duration_ms: number; detail?: string; log_path: string; sha: string };
+export type VerificationDiff = { base_sha: string; candidate_sha: string; available: boolean; changed_paths: string[]; test_paths: string[]; protected_paths: string[]; changed_files: number; changed_lines: number; limits_exceeded: boolean; protected_violation: boolean; detail?: string };
+export type ReviewResult = { cycle: number; verdict: string; summary: string; human_request?: string; findings?: unknown[] };
+export type BudgetSnapshot = { active_ms: number; reserved_active_ms: number; invocations: number; repairs: number; max_repairs: number; cost_micros: number; cost_known: boolean; approval_wait_ms: number; stop_reason?: string };
+export type WorkerAttempt = { stage_id: string; attempt: number; worker: string; agent?: string; model?: string; started_at: string; finished_at?: string; status: string; active_ms: number; input_tokens?: number; output_tokens?: number; estimated_cost_usd_micros?: number };
+export type QueueEntry = { id: number; repo: string; run_id: string; branch?: string; priority: number; state: string; position?: number; lease_until?: string; heartbeat_at?: string; last_error?: string; created_at: string; updated_at: string };
+export type Artifact = { name: string; size: number };
+export type CandidateDiff = { base_sha: string; candidate_sha: string; complete: boolean; diff: string };

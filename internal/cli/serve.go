@@ -12,6 +12,7 @@ import (
 
 	"github.com/savitharaghunathan/shuttle/internal/api"
 	"github.com/savitharaghunathan/shuttle/internal/home"
+	"github.com/savitharaghunathan/shuttle/internal/queue"
 	"github.com/savitharaghunathan/shuttle/internal/registry"
 	"github.com/savitharaghunathan/shuttle/internal/templates"
 	"github.com/spf13/cobra"
@@ -72,10 +73,19 @@ func loadServedRepo(re *api.RepoEngine, entry registry.Repo, storeOwner map[stri
 }
 
 func newServeCommand(out io.Writer) *cobra.Command {
-	return &cobra.Command{
+	limits := queue.DefaultLimits()
+	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Start the Shuttle server",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := os.MkdirAll(home.Dir(), 0o755); err != nil {
+				return err
+			}
+			queueStore, err := queue.Open(home.QueueDB())
+			if err != nil {
+				return err
+			}
+			defer queueStore.Close()
 			reg, err := openServeRegistry()
 			if err != nil {
 				return err
@@ -97,6 +107,9 @@ func newServeCommand(out io.Writer) *cobra.Command {
 				Addr: "127.0.0.1:8080",
 				Handler: api.NewHandler(repos, api.Options{
 					PipelineIDs: templates.IDs(),
+					Queue:       queueStore,
+					Context:     cmd.Context(),
+					QueueLimits: limits,
 				}),
 			}
 			fmt.Fprintln(out, "serving on http://127.0.0.1:8080")
@@ -106,4 +119,8 @@ func newServeCommand(out io.Writer) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().IntVar(&limits.Global, "queue-global-limit", limits.Global, "maximum active queued runs across all repos")
+	cmd.Flags().IntVar(&limits.Repo, "queue-repo-limit", limits.Repo, "maximum active queued runs per repo")
+	cmd.Flags().IntVar(&limits.Branch, "queue-branch-limit", limits.Branch, "maximum active queued runs per target branch")
+	return cmd
 }

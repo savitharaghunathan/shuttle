@@ -48,6 +48,20 @@ func (s *Server) isDriving(runID string) bool {
 // engine of the repo that owns runID. On ErrRunDriving, it returns that error
 // without driving.
 func (s *Server) scheduleDrive(reqCtx context.Context, eng *pipeline.Engine, runID string, wait bool) error {
+	if s.queue != nil {
+		for _, repo := range s.repos.all() {
+			if repo.Engine == eng {
+				if err := s.queue.enqueue(repo, runID); err != nil {
+					return err
+				}
+				if wait {
+					return s.queue.waitRun(reqCtx, repo, runID)
+				}
+				return nil
+			}
+		}
+		return fmt.Errorf("run engine is not registered")
+	}
 	if err := s.beginDrive(runID); err != nil {
 		return err
 	}

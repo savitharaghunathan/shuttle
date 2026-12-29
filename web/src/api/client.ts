@@ -42,3 +42,13 @@ export function apiPost<T>(
   }
   return apiJSON<T>(path, init);
 }
+
+export async function apiText(path: string): Promise<string> {
+  const res=await fetch(path);
+  const text=await res.text();
+  if(!res.ok){
+    try{const data=JSON.parse(text) as {error?:unknown};if(data.error)return String(data.error);}catch{/* raw error body */}
+    throw new Error(text||res.statusText);
+  }
+  return text;
+}

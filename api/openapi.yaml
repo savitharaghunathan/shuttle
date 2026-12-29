@@ -34,6 +34,102 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RepoList"
+  /v1/queue:
+    get:
+      summary: List durable queue entries
+      operationId: listQueue
+      responses:
+        "200":
+          description: Queue pause state and entries in scheduling order
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QueueList" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/queue/pause:
+    post:
+      summary: Pause new queue claims
+      operationId: pauseQueue
+      responses:
+        "200": { description: Queue paused }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/queue/resume:
+    post:
+      summary: Resume queue claims
+      operationId: resumeQueue
+      responses:
+        "200": { description: Queue resumed }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/queue/drain:
+    post:
+      summary: Pause claims and wait for active entries to finish
+      operationId: drainQueue
+      responses:
+        "200": { description: Queue is paused and no entries are active }
+        "503": { $ref: "#/components/responses/Error" }
+        "504": { $ref: "#/components/responses/Error" }
+  /v1/queue/{id}/cancel:
+    post:
+      summary: Cancel a queued entry
+      operationId: cancelQueueEntry
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        "200": { description: Entry cancelled }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/queue/{id}/dependencies:
+    post:
+      summary: Add a dependency to a queued entry
+      operationId: addQueueDependency
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [depends_on]
+              properties:
+                depends_on: { type: integer, format: int64, minimum: 1 }
+      responses:
+        "201": { description: Dependency recorded }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/attention:
+    get:
+      summary: List runs requiring operator attention
+      operationId: listAttention
+      responses:
+        "200":
+          description: Approval requests, failed checks, failed runs, and exhausted repairs
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AttentionList" }
+  /v1/runs/{id}/diff:
+    get:
+      summary: Get the bounded candidate diff
+      operationId: getRunDiff
+      parameters:
+        - $ref: "#/components/parameters/RunID"
+      responses:
+        "200":
+          description: Candidate diff used for review; complete is false when unavailable or truncated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [base_sha, candidate_sha, complete, diff]
+                properties:
+                  base_sha: { type: string }
+                  candidate_sha: { type: string }
+                  complete: { type: boolean }
+                  diff: { type: string }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/pipelines:
     get:
       summary: List known pipeline template IDs
@@ -98,7 +194,7 @@ paths:
         "503":
           $ref: "#/components/responses/Error"
     post:
-      summary: Create and start a run
+      summary: Create and queue a run
       operationId: createRun
       parameters:
         - $ref: "#/components/parameters/Wait"
@@ -110,7 +206,7 @@ paths:
               $ref: "#/components/schemas/CreateRunRequest"
       responses:
         "201":
-          description: Run created (async by default; with wait=1, body reflects settled state)
+          description: Run created (queued by default; with wait=1, body reflects settled state)
           content:
             application/json:
               schema:
@@ -376,6 +472,46 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
   schemas:
+    AttentionList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [run_id, repo, status, reasons]
+            properties:
+              run_id: { type: string }
+              repo: { type: string }
+              status: { type: string }
+              current_stage: { type: string }
+              updated_at: { type: string, format: date-time }
+              reasons: { type: array, items: { type: string } }
+    QueueList:
+      type: object
+      required: [paused, entries]
+      properties:
+        paused: { type: boolean }
+        entries:
+          type: array
+          items: { $ref: "#/components/schemas/QueueEntry" }
+    QueueEntry:
+      type: object
+      required: [id, repo, run_id, priority, state, created_at, updated_at]
+      properties:
+        id: { type: integer, format: int64 }
+        repo: { type: string }
+        run_id: { type: string }
+        branch: { type: string }
+        priority: { type: integer }
+        state: { type: string, enum: [queued, claimed, blocked, done, failed, cancelled] }
+        position: { type: integer }
+        lease_until: { type: string, format: date-time }
+        heartbeat_at: { type: string, format: date-time }
+        last_error: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
     Error:
       type: object
       required: [error]

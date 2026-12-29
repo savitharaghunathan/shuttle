@@ -12,12 +12,11 @@ describe("App", () => {
   it("renders runs list brand", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () =>
-        new Response(JSON.stringify([]), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-      ),
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path=String(input);
+        const data=path==="/v1/repos"?{repos:[]}:path==="/v1/attention"?{items:[]}:path==="/v1/queue"?{paused:false,entries:[]}:[];
+        return new Response(JSON.stringify(data),{status:200,headers:{"Content-Type":"application/json"}});
+      }),
     );
 
     render(

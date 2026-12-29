@@ -58,6 +58,8 @@ func NewRootCommand(out, errOut io.Writer) *cobra.Command {
 		newCancelCommand(out),
 		newCleanCommand(out),
 		newWorkersCommand(out),
+		newQueueCommand(out),
+		newEvalCommand(out),
 		newServeCommand(out),
 	)
 	return root
