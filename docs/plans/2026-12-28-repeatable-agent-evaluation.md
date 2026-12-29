@@ -10,7 +10,7 @@ Tracks [issue #34](https://github.com/savitharaghunathan/shuttle/issues/34).
 
 The CI suite runs deterministic local tests only. It never starts model workers or publishes changes. `internal/eval.Compare` drives the same pinned fixtures through each named workflow using an `eval.Executor`, validates fixture/version/revision provenance, and rejects publication-enabled records. Paid or networked executor implementations require explicit operator opt-in. Compare `fast-pr` and `full-sdlc` with the same budgets and starting revisions.
 
-Store one JSON `internal/eval.Record` per attempt group, retaining failed and abandoned runs. Set `publication` to false, include agent/model/workflow/budget/attempt provenance, and leave `cost_usd` null when usage is unavailable. `internal/eval.Summarize` rejects mixed workflows and publication-enabled records, and reports run denominators, acceptance fraction, accepted runs without human repair, first-pass success, intervention count and rate, repair attempts, median active seconds, known cost, unknown-cost count, and failures. Never omit failed runs from the denominator.
+Store one JSON `internal/eval.Record` per attempt group, retaining failed and abandoned runs. `WriteRecords` and `ReadRecords` persist these as JSON lines. Set `publication` to false, include agent/model/workflow/budget/attempt provenance, and leave `cost_usd` null when usage is unavailable. `SummarizeWorkflows` rejects unequal fixture sets and reports run denominators, acceptance fraction, accepted runs without human repair, first-pass success, intervention count and rate, repair attempts, median active seconds, known cost, unknown-cost count, and failures. Never omit failed runs from the denominator.
 
 Example record:
 

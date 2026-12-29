@@ -55,6 +55,85 @@ type Report struct {
 	Failures                   []string `json:"failures"`
 }
 
+// SummarizeWorkflows verifies each workflow ran the same fixture/version/revision
+// set, then returns one report per workflow in stable name order.
+func SummarizeWorkflows(records []Record) ([]Report, error) {
+	if len(records) == 0 {
+		return nil, errors.New("no evaluation records")
+	}
+	byWorkflow := map[string][]Record{}
+	fixtureSets := map[string]map[string]bool{}
+	for _, record := range records {
+		key := fmt.Sprintf("%s@%d:%s", record.FixtureID, record.FixtureVersion, record.StartingRevision)
+		if fixtureSets[record.Workflow] == nil {
+			fixtureSets[record.Workflow] = map[string]bool{}
+		}
+		if fixtureSets[record.Workflow][key] {
+			return nil, fmt.Errorf("workflow %s has duplicate fixture record %s", record.Workflow, key)
+		}
+		fixtureSets[record.Workflow][key] = true
+		byWorkflow[record.Workflow] = append(byWorkflow[record.Workflow], record)
+	}
+	if len(byWorkflow) < 2 {
+		return nil, errors.New("comparison requires at least two workflows")
+	}
+	var baseline map[string]bool
+	for _, set := range fixtureSets {
+		if baseline == nil {
+			baseline = set
+			continue
+		}
+		if len(set) != len(baseline) {
+			return nil, errors.New("workflows ran different fixture sets")
+		}
+		for key := range baseline {
+			if !set[key] {
+				return nil, errors.New("workflows ran different fixture sets")
+			}
+		}
+	}
+	names := make([]string, 0, len(byWorkflow))
+	for name := range byWorkflow {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	reports := make([]Report, 0, len(names))
+	for _, name := range names {
+		report, err := Summarize(byWorkflow[name])
+		if err != nil {
+			return nil, err
+		}
+		reports = append(reports, report)
+	}
+	return reports, nil
+}
+
+// WriteRecords writes one JSON record per line for archival and later reports.
+func WriteRecords(w io.Writer, records []Record) error {
+	enc := json.NewEncoder(w)
+	for _, record := range records {
+		if err := enc.Encode(record); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReadRecords reads the JSON-lines format produced by WriteRecords.
+func ReadRecords(r io.Reader) ([]Record, error) {
+	dec := json.NewDecoder(r)
+	var records []Record
+	for {
+		var record Record
+		if err := dec.Decode(&record); err == io.EOF {
+			return records, nil
+		} else if err != nil {
+			return nil, err
+		}
+		records = append(records, record)
+	}
+}
+
 // Executor runs one pinned fixture through one named workflow. Implementations
 // should use an isolated workspace and must not publish changes.
 type Executor interface {

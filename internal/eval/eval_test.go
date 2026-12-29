@@ -1,6 +1,7 @@
 package eval
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -28,16 +29,20 @@ func TestCompareRunsSamePinnedInputsThroughBothWorkflows(t *testing.T) {
 	if len(records) != 4 || len(executor.calls) != 4 {
 		t.Fatalf("records=%d calls=%v", len(records), executor.calls)
 	}
-	fast, err := Summarize(records[:2])
+	var stored bytes.Buffer
+	if err := WriteRecords(&stored, records); err != nil {
+		t.Fatal(err)
+	}
+	records, err = ReadRecords(&stored)
 	if err != nil {
 		t.Fatal(err)
 	}
-	full, err := Summarize(records[2:])
+	reports, err := SummarizeWorkflows(records)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fast.Accepted != full.Accepted || fast.Runs != full.Runs || len(fast.Failures) != len(full.Failures) {
-		t.Fatalf("same fixtures produced incomparable denominators: fast=%+v full=%+v", fast, full)
+	if len(reports) != 2 || reports[0].Workflow != "fast-pr" || reports[1].Workflow != "full-sdlc" || reports[0].Accepted != reports[1].Accepted || reports[0].Runs != reports[1].Runs || len(reports[0].Failures) != len(reports[1].Failures) {
+		t.Fatalf("same fixtures produced incomparable reports: %+v", reports)
 	}
 }
 
