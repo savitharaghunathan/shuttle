@@ -7,6 +7,7 @@ default_worker: cursor
 readonly_worker: cursor
 allow_unrestricted: true # explicit consent; use local_sandbox: true when supported
 work_root: .shuttle
+retention_days: 30 # successful run data kept for this many days
 delivery_mode: pr # pr (default), branch, or patch
 budgets:
   max_active: 45m

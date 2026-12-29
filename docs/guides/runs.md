@@ -116,8 +116,34 @@ shuttle retry <run-id> --force          # retry a succeeded run (sharp edge)
 - API resume/retry/approve default to async (poll or `?wait=1`); the CLI still waits for the full drive.
 - Stale logs/artifacts for reset stages are archived under `<run-dir>/.recovery/` (not deleted; not auto-pruned).
 
+```mermaid
+flowchart TD
+    STATE{"Current run state"}
+    STATE -->|"blocked"| GATE["approve or reject the waiting stage"]
+    STATE -->|"failed / cancelled"| CHOOSE{"Continue this run or start over?"}
+    CHOOSE -->|"resume"| SAME["Same run ID; reset interrupted stages"]
+    CHOOSE -->|"retry"| CHILD["New child run; frozen spec; new attempts"]
+    STATE -->|"succeeded"| FORCE["retry --force creates a child run"]
+```
+
 Execution commands (`run`, `resume`, `retry`, and `approve`) print the final run status and return a nonzero process exit code when execution fails or is cancelled. A blocked run is a normal outcome while it waits for an approval gate; inspect `status` and use `approve` or `reject` to continue. API drives that fail asynchronously persist the failed stage and its reason in the run details, so poll `GET /v1/runs/{id}` rather than relying on server logs.
 
 ## Concurrency
 
 Single writer per `.shuttle/shuttle.db`. Do not run multiple Shuttle processes against the same work root concurrently.
+
+## Retention and cleanup
+
+Successful run data is eligible for cleanup after `retention_days` (default: 30) in `shuttle.yaml`. Preview the expired run directories and worktrees for the current repo with:
+
+```bash
+shuttle clean
+```
+
+Remove the listed data with:
+
+```bash
+shuttle clean --apply
+```
+
+Cleanup only considers expired successful runs. It leaves failed, cancelled, blocked, and active runs available for recovery or inspection. If a worktree cannot be removed safely, Shuttle retains that run's data and reports the reason.
