@@ -34,6 +34,59 @@ type blockingWorker struct {
 	result  worker.Result
 }
 
+// idempotentPublisher models a PR endpoint that may be called again after a
+// worker loses its queue lease after publication but before queue completion.
+type idempotentPublisher struct {
+	mu        sync.Mutex
+	attempts  int
+	created   int
+	published map[string]bool
+}
+
+func (w *idempotentPublisher) Name() string { return "idempotent-publisher" }
+
+func (w *idempotentPublisher) Execute(_ context.Context, req worker.Request) (worker.Result, error) {
+	switch req.StageID {
+	case "implement":
+		for _, args := range [][]string{{"checkout", "-B", req.Branch}, {"config", "user.name", "Shuttle Test"}, {"config", "user.email", "shuttle-test@example.invalid"}} {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = req.WorkDir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				return worker.Result{Status: worker.StatusFailed}, fmt.Errorf("git %v: %w: %s", args, err, out)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(req.WorkDir, "publication-fixture.txt"), []byte("candidate\n"), 0o644); err != nil {
+			return worker.Result{Status: worker.StatusFailed}, err
+		}
+		for _, args := range [][]string{{"add", "publication-fixture.txt"}, {"commit", "-m", "candidate"}} {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = req.WorkDir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				return worker.Result{Status: worker.StatusFailed}, fmt.Errorf("git %v: %w: %s", args, err, out)
+			}
+		}
+		return worker.Result{Status: worker.StatusSucceeded, Summary: "candidate committed"}, nil
+	case "publish_pr":
+		cmd := exec.Command("git", "rev-parse", "HEAD")
+		cmd.Dir = req.WorkDir
+		shaBytes, err := cmd.Output()
+		if err != nil {
+			return worker.Result{Status: worker.StatusFailed}, err
+		}
+		sha := strings.TrimSpace(string(shaBytes))
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.attempts++
+		if !w.published[sha] {
+			w.published[sha] = true
+			w.created++
+		}
+		return worker.Result{Status: worker.StatusSucceeded, Summary: "verified-head: " + sha}, nil
+	default:
+		return worker.Result{Status: worker.StatusFailed}, fmt.Errorf("unexpected stage %s", req.StageID)
+	}
+}
+
 func (w *blockingWorker) Name() string { return "fake" }
 
 func (w *blockingWorker) Execute(ctx context.Context, _ worker.Request) (worker.Result, error) {
@@ -1644,6 +1697,113 @@ func TestDurableQueueRecoversExpiredRunLease(t *testing.T) {
 	}
 	if got.State != queue.Done {
 		t.Fatalf("queue state=%s want done; last error=%s", got.State, got.LastError)
+	}
+}
+
+func TestDurableQueueRecoveryAfterPRPublicationDoesNotCreateDuplicate(t *testing.T) {
+	env := newRecoveryTestEnv(t, nil)
+	for _, args := range [][]string{{"init", "-b", "main", env.dir}, {"-C", env.dir, "config", "user.name", "Shuttle Test"}, {"-C", env.dir, "config", "user.email", "shuttle-test@example.invalid"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(env.dir, "base.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"-C", env.dir, "add", "base.txt"}, {"-C", env.dir, "commit", "-m", "base"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	publisher := &idempotentPublisher{published: map[string]bool{}}
+	env.reg.Register("fake", publisher)
+	env.engine.Cfg.Test.Command = []string{"true"}
+	pl := &pipeline.Pipeline{ID: "publication-recovery", Stages: []pipeline.Stage{
+		{ID: "implement", Worker: "fake"},
+		{ID: "test", Worker: "shell", DependsOn: []string{"implement"}},
+		{ID: "publish_pr", Worker: "fake", DependsOn: []string{"test"}},
+	}}
+	env.engine.TemplateLoader = func(string) (*pipeline.Pipeline, error) { return pl, nil }
+	runID, err := env.engine.StartRun(context.Background(), pipeline.StartParams{TemplateID: pl.ID, Pipeline: pl, CWD: env.dir, IssueRef: "acme/widget#73", DeliveryMode: "branch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.engine.RunUntilBlockOrDone(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	run, err := env.store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Model the crash window after an idempotent PR endpoint published and its
+	// delivery SHA was committed, but before the queue lease was finished.
+	run.DeliveredSHA = run.CandidateSHA
+	if run.DeliveredSHA == "" {
+		t.Fatal("run has no candidate to publish")
+	}
+	if err := env.store.UpdateRunCommits(runID, run); err != nil {
+		t.Fatal(err)
+	}
+	stages, err := env.store.GetStageRuns(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stage := range stages {
+		if stage.StageID == "publish_pr" {
+			stage.Status = store.StageStatusRunning
+			if err := env.store.UpdateStage(stage); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := env.store.UpdateRunStatus(runID, store.RunStatusRunning); err != nil {
+		t.Fatal(err)
+	}
+	q, err := queue.Open(filepath.Join(env.dir, "queue.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = q.Close() })
+	entry, _, err := q.Enqueue("acme/widget", runID, run.ReservedBranch, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().UTC().Add(-time.Minute)
+	if _, ok, err := q.Claim("publisher-crashed", old, time.Second, 1, 1, 1); err != nil || !ok {
+		t.Fatalf("stale claim ok=%v err=%v", ok, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	_ = api.NewHandler(testRepos(env.engine, env.dir), api.Options{Queue: q, Context: ctx})
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := q.Get(entry.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State == queue.Done {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	got, err := q.Get(entry.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != queue.Done {
+		t.Fatalf("queue state=%s last error=%s", got.State, got.LastError)
+	}
+	run, err = env.store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != store.RunStatusSucceeded || run.DeliveredSHA != run.CandidateSHA {
+		t.Fatalf("recovered run=%+v", run)
+	}
+	publisher.mu.Lock()
+	defer publisher.mu.Unlock()
+	if publisher.attempts != 2 || publisher.created != 1 {
+		t.Fatalf("publisher attempts=%d created=%d; want retry with one idempotent delivery", publisher.attempts, publisher.created)
 	}
 }
 
