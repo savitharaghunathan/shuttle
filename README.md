@@ -4,6 +4,8 @@ Shuttle is a local AI software factory control plane. It runs DAG pipelines with
 
 Docs: [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) · [Specs & Plans](docs/README.md)
 
+Website: [savitharaghunathan.github.io/shuttle](https://savitharaghunathan.github.io/shuttle/)
+
 ## Install
 
 Requires Go, and Node 22+ for the embedded dashboard assets.
@@ -39,6 +41,7 @@ Shuttle records named verification checks and their results against pinned commi
 - [Remote workers](docs/guides/remote-workers.md)
 - [HTTP API](docs/guides/http-api.md)
 - [Development](docs/guides/development.md)
+- [Project website](docs/guides/website.md)
 
 ## Trust boundary
 
