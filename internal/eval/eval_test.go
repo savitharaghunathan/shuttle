@@ -72,7 +72,7 @@ func TestPinnedFixtureSetAndWorkflowReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Runs != 3 || report.Accepted != 2 || report.AcceptedWithoutHumanRepair != 1 || report.FirstPassSuccess != 1 || report.Interventions != 1 || report.InterventionRate != 1.0/3 || report.RepairCount != 1 || report.UnknownCosts != 2 || report.MedianActiveSecs == nil || *report.MedianActiveSecs != 20 || report.KnownCostUSD == nil || *report.KnownCostUSD != price || len(report.Failures) != 1 {
+	if report.Runs != 3 || report.Accepted != 2 || report.AcceptedWithoutHumanRepair != 1 || report.FirstPassSuccess != 1 || report.Interventions != 1 || report.IntervenedRuns != 1 || report.InterventionRate != 1.0/3 || report.RepairCount != 1 || report.UnknownCosts != 2 || report.MedianActiveSecs == nil || *report.MedianActiveSecs != 20 || report.KnownCostUSD == nil || *report.KnownCostUSD != price || report.AcceptedWithKnownCost != 1 || report.KnownCostPerAcceptedUSD == nil || *report.KnownCostPerAcceptedUSD != price || len(report.Failures) != 1 {
 		t.Fatalf("unexpected report: %+v", report)
 	}
 }

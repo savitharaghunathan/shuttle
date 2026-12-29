@@ -56,10 +56,13 @@ type Report struct {
 	AcceptedWithoutHumanRepair int      `json:"accepted_without_human_repair"`
 	FirstPassSuccess           int      `json:"first_pass_success"`
 	Interventions              int      `json:"interventions"`
+	IntervenedRuns             int      `json:"intervened_runs"`
 	InterventionRate           float64  `json:"intervention_rate"`
 	RepairCount                int      `json:"repair_count"`
 	MedianActiveSecs           *float64 `json:"median_active_seconds"`
 	KnownCostUSD               *float64 `json:"known_cost_usd"`
+	AcceptedWithKnownCost      int      `json:"accepted_with_known_cost"`
+	KnownCostPerAcceptedUSD    *float64 `json:"known_cost_per_accepted_usd"`
 	UnknownCosts               int      `json:"unknown_costs"`
 	Failures                   []string `json:"failures"`
 }
@@ -221,6 +224,7 @@ func Summarize(records []Record) (Report, error) {
 	r := Report{Workflow: records[0].Workflow, Runs: len(records), Failures: []string{}}
 	times := make([]float64, 0, len(records))
 	var cost float64
+	var acceptedCost float64
 	for _, run := range records {
 		if run.Workflow != r.Workflow {
 			return Report{}, errors.New("records from different workflows cannot be summarized together")
@@ -246,15 +250,22 @@ func Summarize(records []Record) (Report, error) {
 			r.RepairCount += run.Attempts - 1
 		}
 		r.Interventions += run.Interventions
+		if run.Interventions > 0 {
+			r.IntervenedRuns++
+		}
 		times = append(times, run.ActiveSeconds)
 		if run.CostUSD == nil {
 			r.UnknownCosts++
 		} else {
 			cost += *run.CostUSD
+			if run.Accepted {
+				acceptedCost += *run.CostUSD
+				r.AcceptedWithKnownCost++
+			}
 		}
 	}
 	r.AcceptedFraction = float64(r.Accepted) / float64(r.Runs)
-	r.InterventionRate = float64(r.Interventions) / float64(r.Runs)
+	r.InterventionRate = float64(r.IntervenedRuns) / float64(r.Runs)
 	if len(times) > 0 {
 		sort.Float64s(times)
 		median := times[len(times)/2]
@@ -265,6 +276,10 @@ func Summarize(records []Record) (Report, error) {
 	}
 	if r.UnknownCosts < r.Runs {
 		r.KnownCostUSD = &cost
+	}
+	if r.AcceptedWithKnownCost > 0 {
+		costPerAccepted := acceptedCost / float64(r.AcceptedWithKnownCost)
+		r.KnownCostPerAcceptedUSD = &costPerAccepted
 	}
 	return r, nil
 }
