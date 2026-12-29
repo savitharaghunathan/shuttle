@@ -1,6 +1,6 @@
 # shuttle
 
-![Shuttle orbit symbol](site/shuttle-symbol.svg)
+![Shuttle logo](site/dynamic-shuttle-orbit-logo.png)
 
 Shuttle is a local AI software factory control plane. It runs DAG pipelines with agent runtimes, records each run in SQLite, and opens PRs from GitHub issues.
 
@@ -8,7 +8,6 @@ Docs: [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) · [Spe
 
 Website: [savitharaghunathan.github.io/shuttle](https://savitharaghunathan.github.io/shuttle/)
 
-The website wordmark uses Poppins ExtraBold, licensed under the [SIL Open Font License 1.1](site/OFL-Poppins.txt). The shuttle orbit symbol is original project artwork.
 
 ## Install
 

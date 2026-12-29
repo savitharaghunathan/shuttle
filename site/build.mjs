@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const siteRoot = path.dirname(fileURLToPath(import.meta.url));
 const output = path.join(siteRoot, 'dist');
-const files = ['index.html', 'styles.css', 'shuttle-symbol.svg', 'Poppins-ExtraBold.ttf', 'OFL-Poppins.txt'];
+const files = ['index.html', 'styles.css', 'dynamic-shuttle-orbit-logo.png'];
 
 for (const file of [...files, '404.html']) {
   const source = path.join(siteRoot, file);
