@@ -10,6 +10,9 @@ import (
 
 type deterministicExecutor struct{ calls [][2]string }
 
+func (*deterministicExecutor) UsesIsolatedWorkspace() bool { return true }
+func (*deterministicExecutor) RequiresExplicitOptIn() bool { return false }
+
 func (e *deterministicExecutor) Execute(_ context.Context, fixture Fixture, workflow string) (Record, error) {
 	e.calls = append(e.calls, [2]string{fixture.ID, workflow})
 	accepted := fixture.ID != "ambiguous-request"
@@ -82,5 +85,20 @@ func TestSummarizeRejectsMixedWorkflowAndPublication(t *testing.T) {
 	base.Publication = true
 	if _, err := Summarize([]Record{base}); err == nil {
 		t.Fatal("published evaluation accepted")
+	}
+}
+
+type optInExecutor struct{ deterministicExecutor }
+
+func (*optInExecutor) RequiresExplicitOptIn() bool { return true }
+
+func TestCompareRequiresExplicitOptInForPaidOrNetworkExecutor(t *testing.T) {
+	fixtures := []Fixture{{ID: "bug-fix", Version: 1, StartingRevision: "fixture-v1", Task: "fix", AcceptanceChecks: []string{"check"}}}
+	executor := &optInExecutor{}
+	if _, err := Compare(context.Background(), fixtures, []string{"fast-pr", "full-sdlc"}, executor); err == nil {
+		t.Fatal("paid/network executor ran without explicit opt-in")
+	}
+	if _, err := CompareWithOptions(context.Background(), fixtures, []string{"fast-pr", "full-sdlc"}, executor, CompareOptions{AllowPaidOrNetwork: true}); err != nil {
+		t.Fatal(err)
 	}
 }

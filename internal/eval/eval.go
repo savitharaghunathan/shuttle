@@ -24,6 +24,7 @@ type Fixture struct {
 	Version            int      `json:"version"`
 	StartingRevision   string   `json:"starting_revision"`
 	Task               string   `json:"task"`
+	ExpectedOutput     string   `json:"expected_output,omitempty"`
 	AcceptanceChecks   []string `json:"acceptance_checks"`
 	Constraints        []string `json:"constraints"`
 	ExpectedEscalation string   `json:"expected_escalation,omitempty"`
@@ -146,13 +147,29 @@ func ReadRecords(r io.Reader) ([]Record, error) {
 // should use an isolated workspace and must not publish changes.
 type Executor interface {
 	Execute(context.Context, Fixture, string) (Record, error)
+	UsesIsolatedWorkspace() bool
+	RequiresExplicitOptIn() bool
 }
+
+type CompareOptions struct{ AllowPaidOrNetwork bool }
 
 // Compare runs the exact same fixtures through each requested workflow and
 // returns records for every fixture/workflow pair, including failures.
 func Compare(ctx context.Context, fixtures []Fixture, workflows []string, executor Executor) ([]Record, error) {
+	return CompareWithOptions(ctx, fixtures, workflows, executor, CompareOptions{})
+}
+
+// CompareWithOptions refuses shared-workspace executors and requires an
+// explicit opt-in before a paid or networked executor can run.
+func CompareWithOptions(ctx context.Context, fixtures []Fixture, workflows []string, executor Executor, options CompareOptions) ([]Record, error) {
 	if len(fixtures) == 0 || len(workflows) < 2 || executor == nil {
 		return nil, errors.New("comparison requires fixtures, at least two workflows, and an executor")
+	}
+	if !executor.UsesIsolatedWorkspace() {
+		return nil, errors.New("evaluation executor must use an isolated workspace")
+	}
+	if executor.RequiresExplicitOptIn() && !options.AllowPaidOrNetwork {
+		return nil, errors.New("paid or networked evaluation requires explicit opt-in")
 	}
 	var records []Record
 	for _, workflow := range workflows {
