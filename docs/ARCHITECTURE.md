@@ -23,6 +23,7 @@ flowchart TB
         RI["Run Input & Template Resolver<br/>(internal/runinput, internal/templates)"]
         ENG["Pipeline DAG Engine & Recovery<br/>(internal/pipeline)"]
         WR["Worker Registry<br/>(internal/worker)"]
+        QM["Durable Queue Manager<br/>(internal/api)"]
     end
 
     subgraph State["Local State"]
@@ -41,7 +42,9 @@ flowchart TB
     CLI --> RI
     HTTP --> RI
     CLI --> ENG
-    HTTP -->|"durable queue<br/>or ?wait=1"| ENG
+    HTTP -->|"create / resume / approve / retry"| QM
+    QM -->|"queue / wait"| GLOBAL
+    QM --> ENG
 
     RI --> GLOBAL
     RI -->|"gh issue view"| GH
@@ -59,15 +62,53 @@ flowchart TB
     LOCAL -->|"git push / shuttle pr open"| GH
 ```
 
+### Durable API queue
+
+The API creates a run and its stage rows in the selected repository store, then adds a queue entry in the global store. Queue leases and concurrency policy decide when the pipeline engine can drive the run. A `?wait=1` request waits on the same entry; it does not bypass scheduling.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Client
+    participant API as internal/api
+    participant Queue as $SHUTTLE_HOME/queue.db
+    participant Scheduler as Queue manager
+    participant Engine as Repo pipeline engine
+    participant RunDB as Repo .shuttle/shuttle.db
+
+    Client->>API: POST /v1/runs
+    API->>Engine: Resolve input and create run
+    Engine->>RunDB: Persist frozen input and pending stages
+    API->>Queue: Enqueue repo + run ID + branch
+    API-->>Client: 201 with run ID
+    Scheduler->>Queue: Claim eligible entry under concurrency limits
+    Queue-->>Scheduler: Entry + lease
+    Scheduler->>Engine: RunUntilBlockOrDone
+    loop Heartbeat while claimed
+        Scheduler->>Queue: Extend lease
+    end
+    Engine->>RunDB: Persist stage and run transitions
+    alt Run waits for approval
+        Engine-->>Scheduler: blocked
+        Scheduler->>Queue: Finish entry as blocked
+        Client->>API: POST approve
+        API->>Queue: Enqueue the resumed run
+    else Run reaches terminal status
+        Engine-->>Scheduler: succeeded / failed / cancelled
+        Scheduler->>Queue: Finish entry with terminal state
+    end
+```
+
 ### Package Map
 
 | Layer | Packages | Responsibility |
 |-------|----------|----------------|
 | Entrypoints | `cmd/shuttle`, `internal/cli`, `internal/api`, `internal/ui`, `api` | CLI commands, localhost Chi HTTP server, single-flight background run driver, embedded Vite/React UI, embedded `openapi.yaml`. |
 | Input & discovery | `internal/runinput`, `internal/issue`, `internal/repo`, `internal/registry`, `internal/home`, `internal/config` | Template resolution (`--headless` swap), issue URL parsing & `gh` fetch, global `$SHUTTLE_HOME/config.yaml`, SQLite repo registry, atomic `go-git` clone + token auth, `shuttle.yaml` scaffolding & loading. |
-| Orchestration | `internal/pipeline`, `internal/templates` | Embedded (`pr-factory`, `sdlc`, `*-headless`) and overlay (`pipelines/*.yaml`) DAG loading, topological scheduling, prompt/artifact rendering, branch compliance, `resume` / `retry` recovery. |
-| Persistence | `internal/store`, `internal/artifact` | Per-repo SQLite (`runs`, `stage_runs`, `approvals`), prefix run-ID resolution, sandboxed artifact and log listing/reading. |
-| Workers | `internal/worker`, `internal/ate` | `Worker` interface (`intake`, `shell`, `exec`, `manual`, local CLI presets, and `AteAgent` over gRPC + HTTP). |
+| Scheduling | `internal/api`, `internal/queue` | Durable API queue, priority and dependency eligibility, leases, restart recovery, and global/repo/branch concurrency limits. |
+| Orchestration | `internal/pipeline`, `internal/templates` | Embedded (`pr-factory`, `sdlc`, `*-headless`) and overlay (`pipelines/*.yaml`) DAG loading, per-run worktrees, verification, delivery, prompt/artifact rendering, and recovery. |
+| Persistence | `internal/store`, `internal/artifact` | Per-repo SQLite run, stage, budget, verification, review, and approval records; prefix run-ID resolution; sandboxed artifact and log listing/reading. |
+| Workers | `internal/worker`, `internal/ate` | `Worker` interface (`intake`, `shell`, `exec`, `manual`, local CLI presets, optional local sandbox, and `AteAgent` over gRPC + HTTP). |
 
 ---
 
@@ -80,6 +121,7 @@ flowchart LR
     subgraph Home["$SHUTTLE_HOME (default ~/.shuttle)"]
         GCFG["config.yaml<br/>auto_import, auto_import_owners"]
         REGDB[("registry.db<br/>repos(owner, name, remote_url, local_path)")]
+        QDB[("queue.db<br/>entries | dependencies | leases")]
         CLONES["repos/{owner}/{name}/<br/>default clone checkouts<br/>repos/.tmp/clone-* (atomic staging)"]
     end
 
@@ -100,6 +142,7 @@ flowchart LR
 
     REGDB -.->|"Lookup(owner, name)<br/>case-insensitive"| Repo
     CLONES -.->|"default local_path"| Repo
+    QDB -.->|"repo + run ID"| RUNDB
 ```
 
 ---
@@ -121,6 +164,7 @@ sequenceDiagram
     participant Repo as internal/repo + GitHub
     participant Eng as pipeline.Engine
     participant DB as .shuttle/shuttle.db
+    participant WT as Run worktree
     participant W as Worker (Agent / Shell)
 
     Caller->>Entry: shuttle run --issue URL [--import]  /  POST /v1/runs
@@ -138,15 +182,17 @@ sequenceDiagram
 
     Entry->>Eng: Start(StartParams)
     Eng->>DB: CreateRun + CreateStageRuns + write inputs/spec.md
+    Eng->>WT: Pin base SHA and create isolated worktree
     loop Topological DAG loop while stages ready
         Eng->>DB: Stage -> running
-        Eng->>W: Execute(Request{Prompt, ArtifactBodies, Branch, ...})
+        Eng->>W: Execute in run worktree{Prompt, ArtifactBodies, Branch, ...}
         W-->>Eng: Result{Status, Summary} + logs/{stage}.log
         alt Stage == implement
-            Eng->>Repo: Verify refs/heads/shuttle/issue-{N} on origin
+            Eng->>Repo: Verify candidate branch and commit evidence
         end
         Eng->>DB: Persist artifacts/{stage}/summary + Stage status
     end
+    Eng->>WT: Verify candidate SHA before checks and delivery
     alt Manual gate (approve_pr / approve_ship)
         Eng->>DB: Stage -> waiting_approval, Run -> blocked
         Caller->>Entry: shuttle approve {run-id}  /  POST /v1/runs/{id}/approve
@@ -154,7 +200,30 @@ sequenceDiagram
     end
     Eng->>W: Execute open_pr / ship ("shuttle pr open")
     W->>Repo: gh pr list (idempotent) -> gh pr create
-    Eng->>DB: Run -> succeeded
+    Repo-->>Eng: Delivered PR head SHA
+    Eng->>DB: Persist delivered SHA; succeed only on match
+```
+
+### Candidate evidence and delivery
+
+The candidate commit is the join key for verification, approval, and delivery. A changed or dirty candidate invalidates earlier evidence; delivery checks the candidate again and records the delivered PR head.
+
+```mermaid
+flowchart LR
+    BASE["Pinned base SHA"] --> WT["Per-run worktree"]
+    WT --> AGENT["Implement / repair"]
+    AGENT --> CAND["Candidate SHA"]
+    BASE --> BASECHECK["Optional baseline checks"]
+    CAND --> CHECK["Named candidate checks"]
+    BASECHECK --> CLASSIFY["Verification evidence"]
+    CHECK --> CLASSIFY
+    CAND --> DIFF["Exact base-to-candidate diff"]
+    CLASSIFY --> REVIEW["Review and bounded repair"]
+    DIFF --> REVIEW
+    REVIEW --> GATE{"Human gate, when configured"}
+    GATE --> RECHECK["Recheck candidate SHA"]
+    RECHECK --> DELIVER["PR, branch, or patch"]
+    DELIVER --> HEAD["Persist delivered SHA / artifact"]
 ```
 
 ---
@@ -242,7 +311,28 @@ Named verification checks persist their command, base/candidate SHA, duration, o
 
 ---
 
-## 6. Remote Worker Mode (`--remote` / Agent Substrate)
+## 6. Local Worker Isolation
+
+When `local_sandbox: true` is enabled, local subprocesses run under the Bubblewrap backend on supported Linux systems. The sandbox receives only the assigned worktree, run-scoped paths, and system runtime files it needs. Mutating stages can write to their assigned worktree; read-only stages cannot. Network access is disabled unless the stage opts in. The host home directory, credential files, and Unix sockets are not mounted. If the requested backend is unavailable, Shuttle fails before creating the run.
+
+Without sandbox enforcement, a worker runs as the invoking user only when the configuration explicitly allows unrestricted execution. Prompt-level `readonly` by itself is not an operating-system boundary.
+
+```mermaid
+flowchart LR
+    ENG["Pipeline engine"] --> REQ["Stage request<br/>read-only? network?"]
+    REQ --> POLICY{"local_sandbox enabled?"}
+    POLICY -->|"yes; backend available"| BWRAP["Bubblewrap process"]
+    POLICY -->|"yes; backend unavailable"| FAIL["Fail before run creation"]
+    POLICY -->|"no; unrestricted consent"| HOST["Local process as invoking user"]
+    BWRAP --> FS["System runtime files<br/>read-only"]
+    BWRAP --> OUT["Run logs and artifacts<br/>writable"]
+    BWRAP --> WT["Assigned worktree<br/>writable only for mutating stages"]
+    BWRAP --> NET["Network disabled by default"]
+```
+
+See [Local worker permissions](guides/local-worker-permissions.md) for the effective configuration and platform details.
+
+## 7. Remote Worker Mode (`--remote` / Agent Substrate)
 
 With `--remote` (or `"remote": true` on `POST /v1/runs`), Shuttle keeps orchestration, SQLite state, `test`, gates, and `open_pr` / `ship` on the local machine, while replacing the `claude` agent worker with `worker.AteAgent` (`internal/ate`). Each `(owner, repo, agent)` tuple maps to a sticky actor in the configured `atespace`.
 
