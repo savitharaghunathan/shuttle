@@ -18,6 +18,13 @@ Example record:
 {"fixture_id":"bug-fix","fixture_version":1,"starting_revision":"<git revision>","agent":"fake","model":"deterministic","workflow":"fast-pr","budget":4,"attempts":1,"accepted":true,"human_repair":false,"interventions":0,"active_seconds":12,"cost_usd":null,"publication":false}
 ```
 
+Inspect the pinned fixture set and summarize persisted workflow records with:
+
+```sh
+shuttle eval fixtures
+shuttle eval report results.jsonl
+```
+
 To run the deterministic fixture and reporting checks:
 
 ```sh

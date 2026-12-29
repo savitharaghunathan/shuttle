@@ -3,13 +3,21 @@
 package eval
 
 import (
+	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"sort"
 )
+
+//go:embed fixtures/v1.json
+var fixtureV1 []byte
+
+// DefaultFixtures returns the checked-in versioned fixture set.
+func DefaultFixtures() ([]Fixture, error) { return ReadFixtures(bytes.NewReader(fixtureV1)) }
 
 type Fixture struct {
 	ID                 string   `json:"id"`
