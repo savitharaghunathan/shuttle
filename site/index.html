@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#FFF8E9" />
+    <meta name="description" content="Shuttle is a local control plane for agent-driven software work: durable runs, verified changes, and clear human handoffs." />
+    <meta property="og:title" content="Shuttle — software work, under control" />
+    <meta property="og:description" content="A local control plane for agent-driven software work." />
+    <meta property="og:type" content="website" />
+    <title>Shuttle — software work, under control</title>
+    <link rel="icon" href="./dynamic-shuttle-orbit-logo.png" type="image/png" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header wrap">
+      <a class="brand" href="#top" aria-label="Shuttle home"><img class="brand-mark" src="./dynamic-shuttle-orbit-logo.png" alt="Shuttle" /></a>
+      <nav class="nav-links" aria-label="Main navigation"><a href="#route">How it works</a><a href="#principles">Why Shuttle</a><a href="https://github.com/savitharaghunathan/shuttle/tree/main/docs/guides">Guides</a></nav>
+      <a class="nav-cta" href="https://github.com/savitharaghunathan/shuttle">View on GitHub <span aria-hidden="true">↗</span></a>
+    </header>
+
+    <main id="main">
+      <section class="hero wrap" id="top">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="status-dot"></span> Your local software factory</p>
+          <h1>Give the work a route.<br /><em>Keep the wheel.</em></h1>
+          <p class="hero-lede">Shuttle coordinates agent-driven engineering from issue to reviewable change. Runs stay durable, checks stay tied to a commit, and people stay in control.</p>
+          <div class="hero-actions"><a class="button button-dark" href="#quickstart">Get started <span aria-hidden="true">↓</span></a><a class="text-link" href="https://github.com/savitharaghunathan/shuttle">Explore the project <span aria-hidden="true">↗</span></a></div>
+          <div class="hero-note"><span class="note-star" aria-hidden="true">✳</span><span>Runs on your machine.<br />Your repositories stay yours.</span></div>
+        </div>
+        <div class="hero-art" aria-label="A run moving through a reviewable delivery pipeline" role="img">
+          <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
+          <svg class="route-line" viewBox="0 0 520 420" fill="none" aria-hidden="true"><path d="M64 298C119 252 143 112 222 132c67 17 66 139 133 139 44 0 55-50 101-49" stroke="currentColor" stroke-width="2" stroke-dasharray="5 8"/><circle cx="64" cy="298" r="7"/><circle cx="222" cy="132" r="7"/><circle cx="355" cy="271" r="7"/><circle cx="456" cy="222" r="7"/></svg>
+          <div class="route-label label-issue"><span class="route-icon">↗</span><span>issue<span class="route-sub">task in</span></span></div>
+          <div class="route-label label-agent"><span class="route-icon">✳</span><span>agent<span class="route-sub">change made</span></span></div>
+          <div class="route-label label-check"><span class="route-icon">✓</span><span>checks<span class="route-sub">sha pinned</span></span></div>
+          <div class="route-label label-human"><span class="route-icon">◎</span><span>you<span class="route-sub">review + decide</span></span></div>
+          <div class="hero-stamp">ONE RUN<br /><span>AT A TIME</span></div><div class="hero-caption">a clear path<br />from intent to evidence</div>
+        </div>
+        <div class="hero-foot"><span>LOCAL FIRST</span><span class="foot-rule"></span><span>VERIFIABLE BY DESIGN</span><span class="foot-rule"></span><span>HUMAN WHEN IT MATTERS</span></div>
+      </section>
+
+      <section class="intro-section"><div class="wrap intro-grid"><p class="eyebrow">A calmer way to delegate</p><div><h2>More than a prompt.<br /><span>A system for the whole run.</span></h2><p>Shuttle gives coding agents a structured path through real engineering work: isolated workspaces, durable scheduling, named verification, review evidence, and recovery when a run stops unexpectedly.</p></div></div></section>
+
+      <section class="workflow-section wrap" id="route">
+        <div class="section-heading"><div><p class="eyebrow">The route</p><h2>From task to<br />something you can trust.</h2></div><p>Every step leaves a trail. Pick up the run, inspect the change, and decide what happens next.</p></div>
+        <div class="workflow-grid">
+          <article class="workflow-card card-lime"><span class="step-number">01 / INTAKE</span><div class="step-symbol">↗</div><h3>Start with the work</h3><p>Bring a GitHub issue or a local spec. Shuttle freezes the task input and gives the run its own branch and workspace.</p><span class="card-foot">A clear brief, preserved</span></article>
+          <article class="workflow-card card-blue"><span class="step-number">02 / EXECUTE</span><div class="step-symbol">⌁</div><h3>Let the pipeline move</h3><p>Choose a fast PR path or a fuller SDLC workflow. The durable queue handles priorities, limits, approvals, and restart recovery.</p><span class="card-foot">Progress you can return to</span></article>
+          <article class="workflow-card card-peach"><span class="step-number">03 / VERIFY</span><div class="step-symbol">✓</div><h3>Pin the evidence</h3><p>Named checks and review results attach to a candidate commit. If the candidate moves, stale approval cannot slip through.</p><span class="card-foot">Evidence tied to a SHA</span></article>
+          <article class="workflow-card card-paper"><span class="step-number">04 / DECIDE</span><div class="step-symbol">◎</div><h3>Review the handoff</h3><p>Inspect the diff, logs, artifacts, and checks in the local dashboard. Approve, resume, retry, or stop with context.</p><span class="card-foot">The final call is yours</span></article>
+        </div>
+      </section>
+
+      <section class="principles-section" id="principles"><div class="wrap principles-grid"><div class="principles-heading"><p class="eyebrow">Built for real work</p><h2>Autonomy needs<br />good boundaries.</h2><p>Shuttle makes delegated work easier to inspect and recover, without hiding where the worker runs or what it can touch.</p><a class="text-link" href="https://github.com/savitharaghunathan/shuttle/blob/main/docs/guides/local-worker-permissions.md">Read the trust boundary <span aria-hidden="true">↗</span></a></div><div class="principle-list">
+        <article><span class="principle-index">A</span><div><h3>Your machine, your runtimes</h3><p>Local workers use configured agent CLIs and run with your privileges. Supported sandboxes can narrow that access.</p></div><span class="principle-mark">↘</span></article>
+        <article><span class="principle-index">B</span><div><h3>Durable state, recoverable runs</h3><p>SQLite records task state, stage attempts, queue ownership, budgets, and delivery evidence for a safe next step.</p></div><span class="principle-mark">↘</span></article>
+        <article><span class="principle-index">C</span><div><h3>Evidence before delivery</h3><p>Checks, approvals, and delivered commits are compared directly. A successful stage is not a verified handoff.</p></div><span class="principle-mark">↘</span></article>
+      </div></div></section>
+
+      <section class="quickstart-section wrap" id="quickstart"><div class="quickstart-intro"><p class="eyebrow">A few commands to begin</p><h2>Start local.<br /><span>Scale the route later.</span></h2><p>Build Shuttle, register a repository, and give a run a real issue to work from.</p><a class="text-link" href="https://github.com/savitharaghunathan/shuttle/blob/main/README.md">Read the full quick start <span aria-hidden="true">↗</span></a></div><div class="code-panel"><div class="code-top"><span><i></i><i></i><i></i></span><span>terminal / shuttle</span><span>LOCAL</span></div><pre><code><span class="code-comment"># build the CLI and dashboard</span>
+make build
+
+<span class="code-comment"># register your repository once</span>
+shuttle import repo https://github.com/org/repo
+
+<span class="code-comment"># start from an issue</span>
+shuttle run --issue https://github.com/org/repo/issues/42 \
+  --agent cursor --model claude-4-sonnet --headless</code></pre><div class="code-bottom"><span class="code-pulse"></span> Runs are recorded locally in SQLite.</div></div></section>
+
+      <section class="closing-section wrap"><div class="closing-card"><div class="closing-kicker">THE NEXT CHANGE STARTS SOMEWHERE</div><div><h2>Make the work<br />move with you.</h2><p>Open source. Local first. Built to leave a clear trail.</p><a class="button button-lime" href="https://github.com/savitharaghunathan/shuttle">Explore Shuttle on GitHub <span aria-hidden="true">↗</span></a></div><div class="closing-orbit" aria-hidden="true"><span></span><i></i><b></b></div></div></section>
+    </main>
+    <footer class="site-footer wrap"><a class="brand footer-brand" href="#top" aria-label="Shuttle home"><img class="brand-mark" src="./dynamic-shuttle-orbit-logo.png" alt="Shuttle" /></a><p>Local software work, with a route and a record.</p><div><a href="https://github.com/savitharaghunathan/shuttle">GitHub</a><a href="https://github.com/savitharaghunathan/shuttle/blob/main/docs/ROADMAP.md">Roadmap</a><a href="https://github.com/savitharaghunathan/shuttle/blob/main/LICENSE">License</a></div><span class="footer-copy">© 2026 Shuttle</span></footer>
+  </body>
+</html>

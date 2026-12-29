@@ -29,7 +29,7 @@ TEST_PKGS := ./...
 SHUTTLE_TEST_APP ?= $(HOME)/local_dev/test
 TEST_APP_SCRIPTS := examples/scripts
 
-.PHONY: help build install run clean \
+.PHONY: help build install run clean site-build site-preview \
         ui-build ui-test check-node \
         lint test test-unit test-integration test-race verify \
         serve-test-app smoke-test-app \
@@ -70,6 +70,12 @@ run: build ## run shuttle (pass ARGS="workers", etc.)
 clean: ## remove build artifacts
 	rm -rf bin/
 	$(GO) clean -testcache
+
+site-build: ## validate and build the public project website
+	node site/build.mjs
+
+site-preview: site-build ## build and serve the public project website on :4173
+	python3 -m http.server 4173 --directory site/dist
 
 test-unit: ## unit tests only (excludes //go:build integration)
 	$(GO) test $(GOFLAGS) -count=1 $(TEST_PKGS)

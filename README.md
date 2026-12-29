@@ -1,8 +1,13 @@
 # shuttle
 
+![Shuttle logo](site/dynamic-shuttle-orbit-logo.png)
+
 Shuttle is a local AI software factory control plane. It runs DAG pipelines with agent runtimes, records each run in SQLite, and opens PRs from GitHub issues.
 
 Docs: [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) · [Specs & Plans](docs/README.md)
+
+Website: [savitharaghunathan.github.io/shuttle](https://savitharaghunathan.github.io/shuttle/)
+
 
 ## Install
 
@@ -39,6 +44,7 @@ Shuttle records named verification checks and their results against pinned commi
 - [Remote workers](docs/guides/remote-workers.md)
 - [HTTP API](docs/guides/http-api.md)
 - [Development](docs/guides/development.md)
+- [Project website](docs/guides/website.md)
 
 ## Trust boundary
 
