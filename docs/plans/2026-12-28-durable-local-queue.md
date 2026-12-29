@@ -9,8 +9,8 @@ Design: [durable local queue](../specs/2026-12-28-durable-local-queue-design.md)
 - [x] Integrate API run creation and approval/recovery with the scheduler while preserving the existing synchronous CLI default.
 - [x] Add CLI enqueue/list/pause/resume/drain and API queue visibility/control endpoints with OpenAPI documentation.
 - [x] Reclaim expired leases after restart through normal pipeline recovery; keep blocked approvals blocked and preserve delivery evidence.
-- [ ] Add multi-repo, contention, restart, cancellation, and publication-interruption coverage.
-- [ ] Run the affected Go suite and race checks; then update issue #32 and phase tracker #36.
+- [x] Add multi-repo, contention, restart, cancellation, and publication-interruption coverage.
+- [x] Run the affected Go suite and race checks; issue #32 is complete. Phase tracker #36 stays open for #34.
 
 ## Open implementation decision
 
