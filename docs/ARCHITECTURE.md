@@ -201,7 +201,7 @@ sequenceDiagram
     Eng->>W: Execute open_pr / ship ("shuttle pr open")
     W->>Repo: gh pr list (idempotent) -> gh pr create
     Repo-->>Eng: Delivered PR head SHA
-    Eng->>DB: Persist delivered SHA; succeed only on match
+    Eng->>DB: Persist delivered SHA and succeed only on match
 ```
 
 ### Candidate evidence and delivery
@@ -342,7 +342,7 @@ sequenceDiagram
     participant Eng as pipeline.Engine (Local)
     participant Ate as worker.AteAgent (Local)
     participant Ctrl as ate Control API (gRPC :8443)
-    participant Actor as Sticky Claude Actor (HTTP :8000)
+    participant SubstrateActor as Sticky Claude Actor (HTTP :8000)
     participant Origin as GitHub Remote (origin)
     participant LocalGit as Local Checkout ({repo})
 
@@ -351,9 +351,9 @@ sequenceDiagram
     loop Backoff on 503 / RESOURCE_EXHAUSTED / ABORTED
         Ate->>Ctrl: ResumeActor(atespace, actorName)
     end
-    Ate->>Actor: POST task (prompt, model, branch, repoURL, readOnly)
-    Actor->>Origin: clone/fetch + commit & push branch (when !readOnly)
-    Actor-->>Ate: Stream output -> logs/{stage}.log + TaskResponse{Summary}
+    Ate->>SubstrateActor: POST task (prompt, model, branch, repoURL, readOnly)
+    SubstrateActor->>Origin: clone/fetch + commit & push branch (when !readOnly)
+    SubstrateActor-->>Ate: Stream output -> logs/{stage}.log + TaskResponse{Summary}
     Ate->>Origin: git fetch origin {branch}
     Ate->>LocalGit: Checkout {branch} for downstream local stages
     Ate->>Ctrl: SuspendActor(atespace, actorName)
