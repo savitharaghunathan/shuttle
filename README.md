@@ -1,6 +1,6 @@
 # shuttle
 
-![Shuttle logo](site/dynamic-shuttle-orbit-logo.png)
+<img src="site/dynamic-shuttle-orbit-logo.png" alt="Shuttle logo" width="180">
 
 Shuttle is a local AI software factory control plane. It runs DAG pipelines with agent runtimes, records each run in SQLite, and opens PRs from GitHub issues.
 
