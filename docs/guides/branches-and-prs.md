@@ -8,14 +8,28 @@ Shuttle keeps branch and PR behavior stable across retries and re-runs.
 | `run --spec` (new run) | `shuttle/run-<run-id-prefix>` |
 | `retry` of a spec run | Reuses the original root run branch via `parent_run_id` |
 
-- `implement` prompts require using `{{.Branch}}` exactly.
-- After `implement`, Shuttle verifies `refs/heads/{{.Branch}}` exists on the remote.
-- If remote verification is inconclusive (auth/network), Shuttle warns and continues.
-- If remote verification succeeds and the branch is missing, `implement` fails compliance.
+- Each run starts from a pinned base in its assigned worktree. `implement` prompts require using `{{.Branch}}` exactly.
+- For PR delivery, Shuttle checks the candidate branch on the remote and records its candidate SHA. An inconclusive remote lookup (auth/network) is reported; a confirmed missing branch fails compliance.
+- Named checks run against the pinned candidate. Before approval and delivery, Shuttle checks that the candidate has not moved. PR delivery succeeds only when the delivered PR head matches the verified candidate SHA.
+- For `branch` and `patch` delivery, Shuttle checks the exact local candidate. Patch mode writes `artifacts/delivery.patch` and `artifacts/delivery.json`; neither local mode pushes nor opens a PR.
 - Default `open_pr` runs `shuttle pr open`, which is idempotent:
   - existing open PR on the branch: prints `pr: <url>` and exits 0
   - no open PR: creates one
   - `gh pr list` failure: stage fails instead of silently creating
+
+```mermaid
+flowchart LR
+    BASE["Pinned base SHA"] --> WT["Run worktree"]
+    WT --> IMP["Implement on {{.Branch}}"]
+    IMP --> CAND["Candidate SHA"]
+    CAND --> CHECK["Checks and review"]
+    CHECK --> GATE{"Approval required?"}
+    GATE --> RECHECK["Verify candidate still matches"]
+    RECHECK --> MODE{"Delivery mode"}
+    MODE -->|"pr"| PR["Open or reuse PR; verify PR head"]
+    MODE -->|"branch"| BR["Keep local verified branch"]
+    MODE -->|"patch"| PATCH["Export verified patch + metadata"]
+```
 
 ## `SHUTTLE_BIN` and wrappers
 

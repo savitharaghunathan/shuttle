@@ -39,6 +39,8 @@ Shuttle records named verification checks and their results against pinned commi
 - [Repos and auto-import](docs/guides/repos.md)
 - [Configuration](docs/guides/configuration.md)
 - [Runs, gates, and recovery](docs/guides/runs.md)
+- [Durable queue](docs/guides/queue.md)
+- [Workflow evaluation](docs/guides/evaluation.md)
 - [Full SDLC](docs/guides/sdlc.md)
 - [Branches and PRs](docs/guides/branches-and-prs.md)
 - [Remote workers](docs/guides/remote-workers.md)
@@ -48,4 +50,4 @@ Shuttle records named verification checks and their results against pinned commi
 
 ## Trust boundary
 
-Workers execute with the invoking user's privileges. Agent presets invoke local CLIs (`claude`, `cursor-agent`, etc.). Issue descriptions and spec files are untrusted prompt content; Shuttle bounds their size but cannot reliably neutralize prompt injection. Review pipeline YAML and `shuttle.yaml` before running, and enable `local_sandbox` where a supported sandbox is available.
+Without `local_sandbox`, local workers run with the invoking user's privileges. On supported Linux systems, `local_sandbox` applies OS-level filesystem and network restrictions; see the [permissions guide](docs/guides/local-worker-permissions.md). Agent presets invoke local CLIs (`claude`, `cursor-agent`, etc.). Issue descriptions and spec files are untrusted prompt content; Shuttle bounds their size but cannot reliably neutralize prompt injection. Review pipeline YAML and `shuttle.yaml` before running.

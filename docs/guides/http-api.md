@@ -12,3 +12,5 @@
 - **Artifacts:** `GET /v1/runs/<run-id>/artifacts` and `.../artifacts/<stage>/summary`, with the same names as `shuttle artifacts`.
 
 Run JSON includes `outputs_mode` (`strict` or `bridge`) when the template declares stage outputs.
+
+For queue controls, lease recovery, and concurrency limits, see the [durable queue guide](queue.md).
